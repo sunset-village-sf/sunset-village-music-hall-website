@@ -117,7 +117,7 @@ export default function OverviewPage() {
                         ? `${e.sold}${e.capacity ? ` / ${e.capacity}` : ''} sold`
                         : e.ticketUrl
                           ? 'Outside ticket link'
-                          : (admissionOf(e.admission)?.label ?? 'Admission not set')}
+                          : admissionOf(e.admission)?.label}
                     </span>
                   </li>
                 ))}
