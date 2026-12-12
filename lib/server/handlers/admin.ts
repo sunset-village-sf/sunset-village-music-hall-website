@@ -48,7 +48,7 @@ import { todayISO, upcoming } from '@/lib/events'
 import { str, opt, clientIp, isEmail, type VercelReq, type VercelRes } from '../http'
 import { admissionOf, ALL_PLACES, MAX_GALLERY, showsOn, type DisplayPlace, type GalleryPhoto, type VillageEvent } from '@/lib/data/events'
 import { MAX_ARTISTS, MAX_BIO, facebookUrl, instagramHandle, isUploadedImage, websiteUrl, type Artist } from '@/lib/artists'
-import { VOICE_DAYS, setSetting, voiceState } from '../voice-schedule'
+import { VOICE_DAYS, clearSentNote, setSetting, voiceState } from '../voice-schedule'
 import { lineupIndex, linkArtists, listArtists, updateArtist } from '../artists'
 import { InvalidAsset, eventAssets, hideAsset, listAssets, registerAsset } from '../assets'
 import { isAssetKind } from '@/lib/assets'
@@ -905,8 +905,11 @@ export async function buildIssue(b: Body): Promise<Issue> {
   }
 }
 
+/** The note for the next issue, as saved in the admin. Previews and every send use this one, never a note from the browser. */
+const savedNote = async () => (await getSettings()).voice_note ?? ''
+
 async function voicePreview(b: Body) {
-  const issue = await buildIssue(b)
+  const issue = await buildIssue({ ...b, note: await savedNote() })
   return {
     start: issue.start,
     end: issue.end,
@@ -917,7 +920,11 @@ async function voicePreview(b: Body) {
 }
 
 async function sendVoice(b: Body, req: VercelReq) {
-  return sendIssue(await buildIssue(b), assetBase(req), b)
+  const note = await savedNote()
+  const r = await sendIssue(await buildIssue({ ...b, note }), assetBase(req), b)
+  // Sent for real: the note has gone out, so the next issue starts without one.
+  if (!b.test) await clearSentNote(note)
+  return r
 }
 
 /** Send an issue to every subscriber (or, with b.test, to one address). Also used by the automatic send. */
@@ -936,8 +943,28 @@ async function saveVoiceSchedule(b: Body) {
   const state = await voiceState()
   if (typeof b.auto === 'boolean') await setSetting('voice_auto', b.auto ? 'on' : 'off')
   if (typeof b.skip === 'boolean') await setSetting('voice_skip', b.skip ? state.next : null)
-  if (typeof b.note === 'string') await setSetting('voice_note', opt(b.note, 20000))
+  if (typeof b.note === 'string') await saveNote(opt(b.note, 20000), str(b.base))
   return voiceState()
+}
+
+/**
+ * Save the next issue's note, but only over the version this editor loaded
+ * (`base`): if it went out in an issue or someone else changed it meanwhile,
+ * refuse instead of overwriting, and hand back what's there now.
+ */
+async function saveNote(note: string | null, base: string) {
+  const rows = await query(
+    `insert into settings (key, value) values ('voice_note', $1)
+     on conflict (key) do update set value = excluded.value, updated_at = now()
+     where coalesce(settings.value, '') = $2 returning key`,
+    [note, base],
+  )
+  if (!rows.length) {
+    throw new Conflict({
+      error: 'The note changed since you opened this page: it went out in an issue, or someone else edited it.',
+      current: await savedNote(),
+    })
+  }
 }
 
 // ── Router ─────────────────────────────────────────────────────────────

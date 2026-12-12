@@ -28,10 +28,12 @@ export function NoteEditor({
   uploads,
   rows = 8,
   required,
+  onBlur,
 }: {
   id: string
   value: string
   onChange: (v: string) => void
+  onBlur?: () => void
   /** Image storage is set up. */
   uploads: boolean
   rows?: number
@@ -228,6 +230,7 @@ export function NoteEditor({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={onKeyDown}
+        onBlur={onBlur}
         className="font-mono"
       />
       <ErrorNote>{error}</ErrorNote>

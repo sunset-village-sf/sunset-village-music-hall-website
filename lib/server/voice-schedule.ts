@@ -73,6 +73,12 @@ export async function claimSend(issue: string) {
   return rows.length > 0
 }
 
+/** The note went out: clear it, unless someone already wrote a new one meanwhile. */
+export async function clearSentNote(note: string | null | undefined) {
+  if (!note) return
+  await query(`update settings set value = null, updated_at = now() where key = 'voice_note' and value = $1`, [note])
+}
+
 export interface VoiceState {
   auto: boolean
   /** The next issue that hasn't gone out yet. */

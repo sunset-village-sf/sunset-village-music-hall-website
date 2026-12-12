@@ -1,8 +1,9 @@
 'use client'
 
-// The weekly Village Voice: pick the week, add an optional note (text and
-// images, in a card above the shows), look at the
-// real email (built on the server from the calendar), send a test, send it.
+// The weekly Village Voice by hand: pick the week, look at the real email
+// (built on the server from the calendar, with the saved note from the panel
+// above), send a test, send it. There is no separate note here: one note,
+// on the server, goes in whichever issue goes out first.
 
 import { useEffect, useState, type FormEvent } from 'react'
 import { postJson } from '@/lib/admin/api'
@@ -13,8 +14,6 @@ import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { EmailPreview } from '@/components/internal/admin/email-preview'
-import { NoteEditor, noteHint } from '@/components/internal/admin/note-editor'
-import { useAdmin } from '@/components/internal/admin-shell'
 
 interface Preview {
   start: string
@@ -22,15 +21,6 @@ interface Preview {
   shows: number
   defaultSubject: string
   html: string
-}
-
-const NOTE_KEY = 'sv-admin-voice-note'
-const remembered = () => {
-  try {
-    return localStorage.getItem(NOTE_KEY) ?? ''
-  } catch {
-    return ''
-  }
 }
 
 /** The coming Monday, or today when it's Monday (the issue goes out Sunday or Monday). */
@@ -44,10 +34,17 @@ function nextMonday() {
 const people = (n: number) => `${n} ${n === 1 ? 'person' : 'people'}`
 const shows = (n: number) => (n === 0 ? 'No shows' : `${n} ${n === 1 ? 'show' : 'shows'}`)
 
-export function VoiceComposer({ active, onSent }: { active: number; onSent: () => void }) {
-  const { me } = useAdmin()
+export function VoiceComposer({
+  active,
+  noteVersion,
+  onSent,
+}: {
+  active: number
+  /** Bumped when the saved note changes, so the preview picks it up. */
+  noteVersion: number
+  onSent: () => void
+}) {
   const [start, setStart] = useState(nextMonday)
-  const [note, setNoteState] = useState(remembered)
   const [subject, setSubject] = useState('')
   const [testTo, setTestTo] = useState('')
   const [preview, setPreview] = useState<Preview | null>(null)
@@ -56,20 +53,12 @@ export function VoiceComposer({ active, onSent }: { active: number; onSent: () =
   const [done, setDone] = useState('')
   const [confirming, setConfirming] = useState(false)
 
-  const setNote = (v: string) => {
-    setNoteState(v)
-    try {
-      localStorage.setItem(NOTE_KEY, v)
-    } catch {
-      /* not remembered */
-    }
-  }
 
-  // Rebuild the preview shortly after the week or note changes.
+  // Rebuild the preview shortly after the week or the saved note changes.
   useEffect(() => {
     let live = true
     const t = setTimeout(() => {
-      postJson<Preview>('voice-preview', { start, note })
+      postJson<Preview>('voice-preview', { start })
         .then((p) => live && (setPreview(p), setError('')))
         .catch((e) => live && setError((e as Error).message))
     }, 350)
@@ -77,20 +66,19 @@ export function VoiceComposer({ active, onSent }: { active: number; onSent: () =
       live = false
       clearTimeout(t)
     }
-  }, [start, note])
+  }, [start, noteVersion])
 
   async function send(test: boolean) {
     setError('')
     setDone('')
     setBusy(test ? 'test' : 'send')
     try {
-      const r = await postJson<{ sent: number; total?: number }>('voice-send', { start, note, subject, test, testTo })
+      const r = await postJson<{ sent: number; total?: number }>('voice-send', { start, subject, test, testTo })
       if (test) setDone('Test sent. Check your inbox to see how it looks.')
       else {
         setDone(
           r.total && r.sent < r.total ? `Sent to ${r.sent} of ${r.total}. Some didn’t go through.` : `Sent to ${people(r.sent)}.`,
         )
-        setNote('')
         setSubject('')
         onSent()
       }
@@ -141,13 +129,9 @@ export function VoiceComposer({ active, onSent }: { active: number; onSent: () =
               placeholder={preview?.defaultSubject}
             />
           </FormField>
-          <FormField
-            label="Note from the team (optional)"
-            htmlFor="voice-note"
-            hint={`News, a thank-you, a heads-up, a photo or two. It goes in a card above the week’s shows; leave it empty most weeks. ${noteHint}`}
-          >
-            <NoteEditor id="voice-note" value={note} onChange={setNote} uploads={me.uploads} rows={7} />
-          </FormField>
+          <p className="text-ink-2">
+            The note for the next issue (in the panel above) goes in this one too, and is cleared once it’s sent.
+          </p>
           <div className="flex flex-wrap items-end gap-2 border-t border-border pt-4">
             <FormField label="Send a test to yourself first" htmlFor="voice-test" className="min-w-48 flex-1">
               <Input
