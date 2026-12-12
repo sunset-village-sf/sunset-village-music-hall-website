@@ -9,7 +9,7 @@ export const ROLES: { value: Role; label: string }[] = [
   { value: 'member', label: 'Member' },
 ]
 
-export type AlertKind = 'hall' | 'leasing' | 'tickets' | 'artists' | 'voice' | 'backup'
+export type AlertKind = 'hall' | 'leasing' | 'tickets' | 'artists' | 'voice' | 'social' | 'backup'
 
 export const ALERT_KINDS: { value: AlertKind; label: string }[] = [
   { value: 'hall', label: 'Hall requests' },
@@ -17,6 +17,7 @@ export const ALERT_KINDS: { value: AlertKind; label: string }[] = [
   { value: 'tickets', label: 'Ticket sales' },
   { value: 'artists', label: 'Artist info to review' },
   { value: 'voice', label: 'Village Voice previews' },
+  { value: 'social', label: 'Instagram & Facebook post previews' },
   { value: 'backup', label: 'Weekly backup' },
 ]
 

@@ -47,6 +47,13 @@ import { loadContent } from '../content'
 import { todayISO, upcoming } from '@/lib/events'
 import { isRepeatRule, rulesFor, seriesDates } from '@/lib/recurrence'
 import { randomUUID } from 'node:crypto'
+import * as social from '../social/posts'
+import { hasMeta } from '../social/meta'
+
+/** A plain-language error from the social module, shown to the person as is. */
+const bad = (e: unknown): never => {
+  throw new BadRequest((e as Error).message)
+}
 import { str, opt, clientIp, isEmail, type VercelReq, type VercelRes } from '../http'
 import { admissionOf, ALL_PLACES, MAX_GALLERY, showsOn, type DisplayPlace, type GalleryPhoto, type VillageEvent } from '@/lib/data/events'
 import { MAX_ARTISTS, MAX_BIO, facebookUrl, instagramHandle, isUploadedImage, websiteUrl, type Artist } from '@/lib/artists'
@@ -421,6 +428,8 @@ const EVENT_FIELDS = [
   ['gallery', 'gallery', 'Photos'],
   ['admission', 'admission', 'Admission'],
   ['all_day', 'allDay', 'All day'],
+  ['whats_up', 'whatsUp', 'Include in What’s up'],
+  ['flyer_post', 'flyerPost', 'Post the flyer 48 hours before'],
 ] as const
 type EventColumn = (typeof EVENT_FIELDS)[number][0]
 type EventValues = Record<EventColumn, unknown>
@@ -470,6 +479,8 @@ function parseEvent(b: Body): EventValues {
     gallery: cleanGallery(b.gallery),
     admission: admissionOf(b.admission)?.id ?? null,
     all_day: allDay,
+    whats_up: b.whatsUp !== false,
+    flyer_post: b.flyerPost !== false,
   }
 }
 
@@ -578,7 +589,8 @@ async function saveEvent(b: Body, me: Admin) {
       const rows = await query(
         `update events set title=$3, date=$4, time=$5, venue=$6, summary=$7, details=$8, price=$9,
            ticket_url=$10, flyer=$11, ticket_price_cents=$12, capacity=$13, category=$14, kind=$15, subtitle=$16,
-           cta=$17, start_time=$18, end_time=$19, display=$20, artists=$21, gallery=$22, admission=$23, all_day=$24, sample=false, updated_at=now(), updated_by=$25
+           cta=$17, start_time=$18, end_time=$19, display=$20, artists=$21, gallery=$22, admission=$23, all_day=$24,
+           whats_up=$25, flyer_post=$26, sample=false, updated_at=now(), updated_by=$27
          where id=$1 and updated_at::text=$2 returning *`,
         [str(b.id), row.version, ...toParams(merged), me.name],
       )
@@ -612,9 +624,9 @@ async function saveEvent(b: Body, me: Admin) {
     const id = await uniqueId('events', slugify(`${mine.title} ${date.slice(5)}`))
     const [row] = await query(
       `insert into events (id, title, date, time, venue, summary, details, price, ticket_url, flyer, ticket_price_cents, capacity,
-         category, kind, subtitle, cta, start_time, end_time, display, artists, gallery, admission, all_day, updated_by,
+         category, kind, subtitle, cta, start_time, end_time, display, artists, gallery, admission, all_day, whats_up, flyer_post, updated_by,
          series_id, series_rule)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26) returning *`,
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28) returning *`,
       [id, ...toParams(values), me.name, seriesId, rule],
     )
     saved.push(row)
@@ -1112,6 +1124,13 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         }
         case 'voice-schedule':
           return ok(await voiceState())
+        case 'social':
+          return ok({
+            posts: await social.listPosts(),
+            connected: hasMeta(),
+            auto: await social.socialAutoOn(),
+            nextMonday: social.nextMonday(todayISO()),
+          })
         case 'admins':
           return ok(
             await query(
@@ -1214,6 +1233,33 @@ export default async function handler(req: VercelReq, res: VercelRes) {
           return ok(await sendVoice(b, req))
         case 'voice-schedule':
           return ok(await saveVoiceSchedule(b))
+        case 'social-preview': {
+          const start = isoDate(b.start) ?? social.nextMonday(todayISO())
+          const p = await social.whatsUpPreview(start)
+          return ok({
+            start,
+            shows: p.events.length,
+            caption: p.caption,
+            image: p.png ? `data:image/png;base64,${p.png.toString('base64')}` : null,
+          })
+        }
+        case 'social-draft':
+          if (!hasBlob()) throw new BadRequest('Image storage isn’t set up yet')
+          return ok({ id: await social.whatsUpDraft(isoDate(b.start) ?? social.nextMonday(todayISO()), me.name).catch(bad) })
+        case 'social-promote':
+          if (!hasBlob()) throw new BadRequest('Image storage isn’t set up yet')
+          return ok({ id: await social.promoteEvent(str(b.eventId), me.name).catch(bad) })
+        case 'social-save':
+          await social.editPost(Number(b.id), { caption: typeof b.caption === 'string' ? b.caption : undefined, skip: typeof b.skip === 'boolean' ? b.skip : undefined }, me.name).catch(bad)
+          return ok({ ok: true })
+        case 'social-rebuild':
+          await social.rebuildPost(Number(b.id)).catch(bad)
+          return ok({ ok: true })
+        case 'social-publish':
+          return ok(await social.publishPost(Number(b.id), me.name).catch(bad))
+        case 'social-auto':
+          await setSetting('social_auto', b.on === false ? 'off' : 'on')
+          return ok({ ok: true })
         case 'booking-form': {
           // Blank = the site's own form (requests land under Hall requests).
           const url = opt(b.url, 500)
