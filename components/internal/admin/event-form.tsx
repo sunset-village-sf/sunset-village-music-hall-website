@@ -32,11 +32,15 @@ import { GalleryPanel } from './gallery-panel'
 import { getJson } from '@/lib/admin/api'
 import { useLoad } from '@/lib/admin/use-load'
 import { isPreviewable, type Asset } from '@/lib/assets'
+import { MAX_SERIES_DATES, isRepeatRule, ruleLabel, rulesFor, seriesDates, type RepeatRule } from '@/lib/recurrence'
 
 export type EventDraft = Omit<Partial<VillageEvent>, 'ticketPrice' | 'capacity' | 'artists'> & {
   ticketPrice?: string
   capacity?: string
   artists?: ArtistDraft[]
+  /** New events only: how it repeats ('none' or a RepeatRule) and the last date. */
+  repeat?: string
+  until?: string
 }
 
 export const toDraft = (e: Partial<VillageEvent>): EventDraft => ({
@@ -76,6 +80,16 @@ export function EventForm({
     .sort((x, y) => (x.kind === y.kind ? 0 : x.kind === 'flyer' ? -1 : 1))
     .map((f) => ({ url: f.url, label: `${f.kind === 'flyer' ? 'Flyer' : 'Photo'} from ${f.artist_name ?? 'the show'}: ${f.filename}` }))
   const [picks, setPicks] = useState<Record<string, Pick>>({})
+  // An event in a series: do saves and deletes touch only this date, or this and later ones?
+  const [scope, setScope] = useState<'this' | 'later'>('this')
+  const inSeries = Boolean(d.id && d.seriesId)
+  const repeat = d.repeat ?? 'none'
+  const rules = d.date ? rulesFor(d.date) : []
+  const repeatChoice = repeat === 'none' || rules.includes(repeat as RepeatRule) ? repeat : 'none'
+  const count =
+    repeatChoice !== 'none' && d.date && d.until && d.until > d.date
+      ? seriesDates(d.date, repeatChoice as RepeatRule, d.until).length
+      : 0
   const set = (k: keyof EventDraft) => (e: { target: { value: string } }) => setD({ ...d, [k]: e.target.value })
   const display = d.display ?? ALL_PLACES
   const toggle = (place: DisplayPlace, on: boolean) =>
@@ -94,7 +108,16 @@ export function EventForm({
     setError('')
     try {
       const resolve = conflict ? { ...picks, version: conflict.version } : undefined
-      onDone(await postJson<VillageEvent>('event-save', { ...d, artists: tidyArtists(d.artists ?? []), base, resolve }))
+      onDone(
+        await postJson<VillageEvent>('event-save', {
+          ...d,
+          repeat: base ? undefined : repeatChoice,
+          artists: tidyArtists(d.artists ?? []),
+          base,
+          resolve,
+          scope: inSeries ? scope : undefined,
+        }),
+      )
     } catch (err) {
       if (err instanceof ConflictError) {
         const next = err.data as EventConflict
@@ -110,10 +133,11 @@ export function EventForm({
   }
 
   async function remove() {
-    if (!d.id || !confirm(`Delete “${d.title}”? This removes it from the site.`)) return
+    const what = inSeries && scope === 'later' ? `“${d.title}” on this date and every later date in the series` : `“${d.title}”`
+    if (!d.id || !confirm(`Delete ${what}? This removes it from the site.`)) return
     setBusy(true)
     try {
-      await postJson('event-delete', { id: d.id })
+      await postJson('event-delete', { id: d.id, scope: inSeries ? scope : undefined })
       onDone()
     } catch (err) {
       setError((err as Error).message)
@@ -199,6 +223,53 @@ export function EventForm({
               />
             </FormField>
           </div>
+          {!d.id && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormField
+                label="Repeats"
+                htmlFor="ev-repeat"
+                hint={
+                  repeatChoice === 'none'
+                    ? 'Makes one event per date. Each can be edited on its own afterwards.'
+                    : count
+                      ? `Makes ${count} events, one per date. Each can be edited on its own afterwards.`
+                      : 'Pick the last date.'
+                }
+              >
+                <Select value={repeatChoice} onValueChange={(v) => setD({ ...d, repeat: v })}>
+                  <SelectTrigger id="ev-repeat" size="sm">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">Doesn’t repeat</SelectItem>
+                    {d.date &&
+                      rules.map((r) => (
+                        <SelectItem key={r} value={r}>
+                          {ruleLabel(r, d.date!)}
+                        </SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
+              </FormField>
+              {repeatChoice !== 'none' && (
+                <FormField
+                  label="Last date"
+                  htmlFor="ev-until"
+                  hint={`Up to ${MAX_SERIES_DATES} dates. Add more later by starting a new series.`}
+                >
+                  <Input
+                    density="compact"
+                    id="ev-until"
+                    type="date"
+                    required
+                    min={d.date}
+                    value={d.until ?? ''}
+                    onChange={set('until')}
+                  />
+                </FormField>
+              )}
+            </div>
+          )}
           <span className="flex items-center gap-2">
             <Checkbox
               id="ev-allDay"
@@ -408,6 +479,28 @@ export function EventForm({
         uploads={setup.uploads}
       />
 
+      {inSeries && (
+        <FormField
+          label="This event repeats. Save or delete:"
+          htmlFor="ev-scope"
+          hint={
+            scope === 'later'
+              ? `Saving copies what you changed here (not the date) to every later date in the series${isRepeatRule(d.seriesRule) && d.date ? ` (${ruleLabel(d.seriesRule, d.date).toLowerCase()})` : ''}.`
+              : 'Only this date changes. The rest of the series stays as it is.'
+          }
+          className="max-w-110"
+        >
+          <Select value={scope} onValueChange={(v) => setScope(v as 'this' | 'later')}>
+            <SelectTrigger id="ev-scope" size="sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="this">This date only</SelectItem>
+              <SelectItem value="later">This and later dates</SelectItem>
+            </SelectContent>
+          </Select>
+        </FormField>
+      )}
       <ErrorNote>{error}</ErrorNote>
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" size="sm" disabled={busy}>

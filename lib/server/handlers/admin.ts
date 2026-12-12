@@ -45,6 +45,8 @@ import {
 import { noteText } from '@/lib/note-markup'
 import { loadContent } from '../content'
 import { todayISO, upcoming } from '@/lib/events'
+import { isRepeatRule, rulesFor, seriesDates } from '@/lib/recurrence'
+import { randomUUID } from 'node:crypto'
 import { str, opt, clientIp, isEmail, type VercelReq, type VercelRes } from '../http'
 import { admissionOf, ALL_PLACES, MAX_GALLERY, showsOn, type DisplayPlace, type GalleryPhoto, type VillageEvent } from '@/lib/data/events'
 import { MAX_ARTISTS, MAX_BIO, facebookUrl, instagramHandle, isUploadedImage, websiteUrl, type Artist } from '@/lib/artists'
@@ -583,20 +585,71 @@ async function saveEvent(b: Body, me: Admin) {
       // Saved by someone else between the read and the write: merge again.
       if (rows.length) {
         const saved = await withCalendar(rows[0])
-        return kept.length ? { ...saved, keptFrom: { by: row.updated_by ?? null, fields: kept } } : saved
+        let later: { calendar: string }[] = []
+        if (b.scope === 'later') {
+          const changed = EVENT_FIELDS.filter(([col]) => !same(mine[col], base[col])).map(([col]) => col)
+          later = await applyToLater(rows[0], changed, me)
+        }
+        const out = later.length ? { ...saved, laterCount: later.length, calendar: worst([saved, ...later]) } : saved
+        return kept.length ? { ...out, keptFrom: { by: row.updated_by ?? null, fields: kept } } : out
       }
     }
     throw new BadRequest('This event is being edited by someone else right now. Try saving again.')
   }
-  const id = await uniqueId('events', slugify(`${mine.title} ${String(mine.date).slice(5)}`))
   mine.artists = await linkArtists(mine.artists as Artist[], null, me.name)
+  // A repeating event: one event per date, linked as a series.
+  const rule = b.repeat === undefined || b.repeat === 'none' ? null : b.repeat
+  if (rule !== null && !(isRepeatRule(rule) && rulesFor(String(mine.date)).includes(rule))) {
+    throw new BadRequest('Pick how it repeats again: that option doesn’t fit the first date')
+  }
+  const until = rule ? isoDate(b.until) : null
+  if (rule && (!until || until <= String(mine.date))) throw new BadRequest('Add a last date after the first one')
+  const dates = rule && until ? seriesDates(String(mine.date), rule, until) : [String(mine.date)]
+  const seriesId = rule ? randomUUID() : null
+  const saved: Record<string, any>[] = []
+  for (const date of dates) {
+    const values = { ...mine, date }
+    const id = await uniqueId('events', slugify(`${mine.title} ${date.slice(5)}`))
+    const [row] = await query(
+      `insert into events (id, title, date, time, venue, summary, details, price, ticket_url, flyer, ticket_price_cents, capacity,
+         category, kind, subtitle, cta, start_time, end_time, display, artists, gallery, admission, all_day, updated_by,
+         series_id, series_rule)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26) returning *`,
+      [id, ...toParams(values), me.name, seriesId, rule],
+    )
+    saved.push(row)
+  }
+  const [first, ...rest] = await inTurn(saved, withCalendar)
+  return rest.length ? { ...first, seriesCount: saved.length, calendar: worst([first, ...rest]) } : first
+}
+
+/** One at a time, so a long series doesn't hit Google Calendar's rate limit. */
+async function inTurn<T, R>(items: T[], fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = []
+  for (const item of items) out.push(await fn(item))
+  return out
+}
+
+/** One calendar status for several events: failed if any failed. */
+const worst = (all: { calendar: string }[]) =>
+  all.some((x) => x.calendar === 'failed') ? 'failed' : all[0]?.calendar ?? 'off'
+
+/**
+ * "This and later dates": copy the fields this save changed (not the date)
+ * to the series' later events, and update Google Calendar for each.
+ */
+async function applyToLater(row: Record<string, any>, changed: EventColumn[], me: Admin) {
+  if (!row.series_id || !changed.length) return []
+  const cols = changed.filter((c) => c !== 'date')
+  if (!cols.length) return []
+  const sets = cols.map((c, i) => `${c} = $${i + 3}`).join(', ')
+  const params = cols.map((c) => (c === 'artists' || c === 'gallery' ? JSON.stringify(row[c]) : row[c]))
   const rows = await query(
-    `insert into events (id, title, date, time, venue, summary, details, price, ticket_url, flyer, ticket_price_cents, capacity,
-       category, kind, subtitle, cta, start_time, end_time, display, artists, gallery, admission, all_day, updated_by)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24) returning *`,
-    [id, ...toParams(mine), me.name],
+    `update events set ${sets}, updated_at = now(), updated_by = $${cols.length + 3}
+     where series_id = $1 and date > $2 returning *`,
+    [row.series_id, row.date, ...params, me.name],
   )
-  return withCalendar(rows[0])
+  return inTurn(rows, withCalendar)
 }
 
 // ── Artist links ───────────────────────────────────────────────────────
@@ -1096,9 +1149,18 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         case 'event-save':
           return ok(await saveEvent(b, me))
         case 'event-delete': {
-          await query(`delete from events where id = $1`, [str(b.id)])
-          const calendar = hasCalendar() ? ((await deleteCalendarEvent(str(b.id))) ? 'synced' : 'failed') : 'off'
-          return ok({ ok: true, calendar })
+          // "This and later dates" removes the rest of its series too.
+          const [row] = await query(`select series_id, date from events where id = $1`, [str(b.id)])
+          const gone =
+            b.scope === 'later' && row?.series_id
+              ? await query<{ id: string }>(`delete from events where series_id = $1 and date >= $2 returning id`, [
+                  row.series_id,
+                  row.date,
+                ])
+              : await query<{ id: string }>(`delete from events where id = $1 returning id`, [str(b.id)])
+          const results = hasCalendar() ? await inTurn(gone, (g) => deleteCalendarEvent(g.id)) : null
+          const calendar = !results ? 'off' : results.every(Boolean) ? 'synced' : 'failed'
+          return ok({ ok: true, calendar, deleted: gone.length })
         }
         case 'calendar-sync':
           return ok(await syncCalendar())
