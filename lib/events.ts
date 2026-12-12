@@ -33,10 +33,14 @@ export const past = (events: VillageEvent[]) =>
 
 export const dollars = (cents: number) => `$${(cents / 100).toFixed(cents % 100 === 0 ? 0 : 2)}`
 
-/** "$18 adv · $22 door" style price line, from the free-text price or the online price. */
+/**
+ * "$18 adv · $22 door" style price line: the price as typed, else the online
+ * price, else "Free" when admission is set to free. Nothing when none is set.
+ */
 export function priceLine(e: VillageEvent): string | undefined {
   if (e.price) return e.price
   if (e.ticketPrice) return dollars(e.ticketPrice)
+  if (e.admission === 'free') return 'Free'
   return undefined
 }
 

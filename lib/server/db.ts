@@ -37,6 +37,7 @@ export const eventFromRow = (r: Record<string, any>) =>
     summary: r.summary,
     details: r.details,
     price: r.price,
+    admission: r.admission,
     ticketUrl: r.ticket_url,
     flyer: r.flyer,
     ticketPrice: r.ticket_price_cents,
