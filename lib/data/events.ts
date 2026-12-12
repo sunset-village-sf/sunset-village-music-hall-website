@@ -46,6 +46,8 @@ export interface VillageEvent {
   /** Structured start/end, 24h "HH:MM" Pacific, for calendar sync. `time` stays the display text. */
   startTime?: string
   endTime?: string
+  /** Set on purpose in the admin: a Google Calendar entry with no times. Otherwise a start time is required. */
+  allDay?: boolean
   date: string // yyyy-mm-dd
   time?: string
   venue: string
