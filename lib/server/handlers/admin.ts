@@ -418,6 +418,7 @@ const EVENT_FIELDS = [
   ['artists', 'artists', 'Lineup'],
   ['gallery', 'gallery', 'Photos'],
   ['admission', 'admission', 'Admission'],
+  ['all_day', 'allDay', 'All day'],
 ] as const
 type EventColumn = (typeof EVENT_FIELDS)[number][0]
 type EventValues = Record<EventColumn, unknown>
@@ -436,10 +437,11 @@ function parseEvent(b: Body): EventValues {
   if (ticketPrice !== null && !(ticketPrice >= 100 && ticketPrice <= 100000)) {
     throw new BadRequest('Online ticket price must be between $1 and $1,000')
   }
-  const startTime = opt(b.startTime, 5)
-  const endTime = opt(b.endTime, 5)
+  const allDay = b.allDay === true
+  const startTime = allDay ? null : opt(b.startTime, 5)
+  const endTime = allDay ? null : opt(b.endTime, 5)
   for (const t of [startTime, endTime]) if (t && !TIME.test(t)) throw new BadRequest('Times must look like 19:30')
-  if (endTime && !startTime) throw new BadRequest('Add a start time before an end time')
+  if (!allDay && !startTime) throw new BadRequest('Add a start time, or tick “All day” for Google Calendar')
   const capText = opt(b.capacity, 6)
   const capacity = capText === null ? null : Math.floor(Number(capText))
   if (capacity !== null && !(capacity >= 1 && capacity <= 10000)) throw new BadRequest('Capacity must be a number of tickets')
@@ -465,6 +467,7 @@ function parseEvent(b: Body): EventValues {
     artists: cleanArtists(b.artists),
     gallery: cleanGallery(b.gallery),
     admission: admissionOf(b.admission)?.id ?? null,
+    all_day: allDay,
   }
 }
 
@@ -573,7 +576,7 @@ async function saveEvent(b: Body, me: Admin) {
       const rows = await query(
         `update events set title=$3, date=$4, time=$5, venue=$6, summary=$7, details=$8, price=$9,
            ticket_url=$10, flyer=$11, ticket_price_cents=$12, capacity=$13, category=$14, kind=$15, subtitle=$16,
-           cta=$17, start_time=$18, end_time=$19, display=$20, artists=$21, gallery=$22, admission=$23, sample=false, updated_at=now(), updated_by=$24
+           cta=$17, start_time=$18, end_time=$19, display=$20, artists=$21, gallery=$22, admission=$23, all_day=$24, sample=false, updated_at=now(), updated_by=$25
          where id=$1 and updated_at::text=$2 returning *`,
         [str(b.id), row.version, ...toParams(merged), me.name],
       )
@@ -589,8 +592,8 @@ async function saveEvent(b: Body, me: Admin) {
   mine.artists = await linkArtists(mine.artists as Artist[], null, me.name)
   const rows = await query(
     `insert into events (id, title, date, time, venue, summary, details, price, ticket_url, flyer, ticket_price_cents, capacity,
-       category, kind, subtitle, cta, start_time, end_time, display, artists, gallery, admission, updated_by)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23) returning *`,
+       category, kind, subtitle, cta, start_time, end_time, display, artists, gallery, admission, all_day, updated_by)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24) returning *`,
     [id, ...toParams(mine), me.name],
   )
   return withCalendar(rows[0])
@@ -698,6 +701,7 @@ const toCalendar = (r: Record<string, any>) => ({
   date: r.date,
   startTime: r.start_time,
   endTime: r.end_time,
+  allDay: r.all_day,
   venue: r.venue,
   kind: r.kind,
   subtitle: r.subtitle,

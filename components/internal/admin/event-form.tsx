@@ -170,20 +170,45 @@ export function EventForm({
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField
-              label="Start time (optional)"
+              label="Start time"
               htmlFor="ev-startTime"
-              hint="For Google Calendar. Leave blank for an all-day entry."
+              hint={d.allDay ? 'All day: no times on Google Calendar.' : 'For Google Calendar. Required unless it’s all day.'}
             >
-              <Input density="compact" id="ev-startTime" type="time" value={d.startTime ?? ''} onChange={set('startTime')} />
+              <Input
+                density="compact"
+                id="ev-startTime"
+                type="time"
+                required={!d.allDay}
+                disabled={d.allDay}
+                value={d.allDay ? '' : (d.startTime ?? '')}
+                onChange={set('startTime')}
+              />
             </FormField>
             <FormField
               label="End time (optional)"
               htmlFor="ev-endTime"
               hint="Blank means three hours after the start. Past midnight is fine."
             >
-              <Input density="compact" id="ev-endTime" type="time" value={d.endTime ?? ''} onChange={set('endTime')} />
+              <Input
+                density="compact"
+                id="ev-endTime"
+                type="time"
+                disabled={d.allDay}
+                value={d.allDay ? '' : (d.endTime ?? '')}
+                onChange={set('endTime')}
+              />
             </FormField>
           </div>
+          <span className="flex items-center gap-2">
+            <Checkbox
+              id="ev-allDay"
+              checked={d.allDay === true}
+              onCheckedChange={(v) => setD({ ...d, allDay: v === true })}
+            />
+            <Label htmlFor="ev-allDay" className="font-normal">
+              All day (a Google Calendar entry with no times, e.g. a hold)
+            </Label>
+          </span>
           <FormField
             label="Where"
             htmlFor="ev-venue"

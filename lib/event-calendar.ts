@@ -16,6 +16,8 @@ export interface CalendarSource {
   date: string // yyyy-mm-dd
   startTime?: string | null // HH:MM, 24h, Pacific
   endTime?: string | null
+  /** Ticked "All day" in the admin. (Older events with no start time are all-day too, until someone edits them.) */
+  allDay?: boolean | null
   venue?: string | null
   kind?: string | null
   subtitle?: string | null
@@ -34,8 +36,8 @@ const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5))
 const fromMin = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
 
 /** Start and end as plain strings: dates for all-day events, local Pacific date-times otherwise. */
-function span(e: Pick<CalendarSource, 'date' | 'startTime' | 'endTime'>) {
-  if (!e.startTime) return { allDay: true, start: e.date, end: addDays(e.date, 1) }
+function span(e: Pick<CalendarSource, 'date' | 'startTime' | 'endTime' | 'allDay'>) {
+  if (e.allDay || !e.startTime) return { allDay: true, start: e.date, end: addDays(e.date, 1) }
   const start = toMin(e.startTime)
   let end = e.endTime ? toMin(e.endTime) : start + DEFAULT_LENGTH_MIN
   if (e.endTime && end <= start) end += 24 * 60
@@ -44,7 +46,7 @@ function span(e: Pick<CalendarSource, 'date' | 'startTime' | 'endTime'>) {
 }
 
 /** Start/end in Google Calendar API format (local Pacific times with a time zone, or all-day dates). */
-export function calendarTimes(e: Pick<CalendarSource, 'date' | 'startTime' | 'endTime'>) {
+export function calendarTimes(e: Pick<CalendarSource, 'date' | 'startTime' | 'endTime' | 'allDay'>) {
   const { allDay, start, end } = span(e)
   return allDay
     ? { start: { date: start }, end: { date: end } }

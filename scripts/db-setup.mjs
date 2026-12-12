@@ -136,6 +136,9 @@ const schema = [
   // How people get in without advance tickets: 'free' or 'door'. Null means
   // not decided yet, and the site says nothing about price or admission.
   `alter table events add column if not exists admission text`,
+  // Ticked "All day" in the admin. Without it a start time is required, so a
+  // blank time never quietly becomes an all-day Google Calendar entry.
+  `alter table events add column if not exists all_day boolean not null default false`,
   // Links emailed to an artist so they can send their own name, bio, photo
   // and links. Only a hash of the link's secret is stored. status: sent →
   // submitted (they filled the form; can still edit) → approved or discarded

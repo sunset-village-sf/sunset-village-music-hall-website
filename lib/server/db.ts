@@ -48,6 +48,7 @@ export const eventFromRow = (r: Record<string, any>) =>
     cta: r.cta,
     startTime: r.start_time,
     endTime: r.end_time,
+    allDay: r.all_day || null,
     display: r.display,
     artists: r.artists?.length ? r.artists : null,
     gallery: r.gallery?.length ? r.gallery : null,

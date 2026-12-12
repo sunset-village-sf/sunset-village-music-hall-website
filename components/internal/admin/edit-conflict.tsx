@@ -58,6 +58,7 @@ function show(key: string, v: unknown): React.ReactNode {
   }
   if (key === 'category') return categoryLabel[v as EventCategory] ?? String(v)
   if (key === 'admission') return admissionOf(String(v))?.label ?? String(v)
+  if (key === 'allDay') return v ? 'Yes' : 'No'
   if (key === 'ticketPrice') return `$${v}`
   if (key === 'flyer') {
     // eslint-disable-next-line @next/next/no-img-element -- uploaded blob URL
