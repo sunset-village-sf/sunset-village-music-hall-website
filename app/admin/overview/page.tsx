@@ -7,7 +7,7 @@ import Link from 'next/link'
 import { getJson, type Booking, type Order, type Setup } from '@/lib/admin/api'
 import { fmtWhen, useLoad } from '@/lib/admin/use-load'
 import { dollars } from '@/lib/events'
-import type { VillageEvent } from '@/lib/data/events'
+import { admissionOf, type VillageEvent } from '@/lib/data/events'
 import { useAdmin } from '@/components/internal/admin-shell'
 import { EmptyState, ErrorNote, Mono, PageHeader, Panel, Stat } from '@/components/internal/internal-ui'
 import { StatusPill } from '@/components/internal/status-pill'
@@ -117,9 +117,7 @@ export default function OverviewPage() {
                         ? `${e.sold}${e.capacity ? ` / ${e.capacity}` : ''} sold`
                         : e.ticketUrl
                           ? 'Outside ticket link'
-                          : e.price
-                            ? `${e.price} at the door`
-                            : 'Free'}
+                          : admissionOf(e.admission)?.label}
                     </span>
                   </li>
                 ))}

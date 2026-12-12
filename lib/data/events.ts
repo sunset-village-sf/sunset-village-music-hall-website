@@ -4,12 +4,22 @@
 //
 // Upcoming vs past is computed from the date. `ticketPrice` (cents) sells
 // tickets on the site through Stripe; `ticketUrl` links out to another
-// ticket seller instead; `price` alone shows "$X at the door".
+// ticket seller instead; `price` is shown exactly as typed. `admission` says
+// explicitly how people get in when there's no online sale or link ("free" or
+// "door"); unset means not decided yet, and the site says nothing about it.
 // `sample: true` renders an "example listing" label.
 
 import type { Artist } from '../artists'
 
 export type EventCategory = 'music' | 'dj' | 'community' | 'workshop'
+
+/** Explicit admission when there are no advance tickets. Order is the admin dropdown's. */
+export const ADMISSIONS = [
+  { id: 'free', label: 'Free', line: 'Free. No advance tickets for this one.' },
+  { id: 'door', label: 'Pay at the door', line: 'Pay at the door. No advance tickets for this one.' },
+] as const
+export type Admission = (typeof ADMISSIONS)[number]['id']
+export const admissionOf = (id?: string) => ADMISSIONS.find((a) => a.id === id)
 
 /** Places an event can show. Add a new one here and it gets a checkbox in the admin form and a badge in the events list. */
 export const DISPLAY_PLACES = [
@@ -43,6 +53,8 @@ export interface VillageEvent {
   /** Longer text for the event's own page. Falls back to summary. */
   details?: string
   price?: string
+  /** How people get in without advance tickets, set in the admin. Unset: not decided, nothing shows. */
+  admission?: Admission
   ticketUrl?: string
   /** Flyer image path under public/, shown on the event's page. */
   flyer?: string

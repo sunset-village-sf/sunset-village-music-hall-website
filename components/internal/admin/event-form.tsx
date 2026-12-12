@@ -5,7 +5,15 @@
 
 import { useState, type FormEvent } from 'react'
 import { ConflictError, postJson, type Setup } from '@/lib/admin/api'
-import { ALL_PLACES, DISPLAY_PLACES, type DisplayPlace, type EventCategory, type VillageEvent } from '@/lib/data/events'
+import {
+  ADMISSIONS,
+  ALL_PLACES,
+  DISPLAY_PLACES,
+  type Admission,
+  type DisplayPlace,
+  type EventCategory,
+  type VillageEvent,
+} from '@/lib/data/events'
 import { CATEGORIES, categoryLabel } from '@/components/brand/categories'
 import { ErrorNote, FormField, Panel } from '@/components/internal/internal-ui'
 import { Button } from '@/components/ui/button'
@@ -299,7 +307,7 @@ export function EventForm({
             <FormField
               label="Price shown (optional)"
               htmlFor="ev-price"
-              hint="e.g. “$10” or “$10 / $15 at the door”. Leave blank for free."
+              hint="Shown exactly as typed, e.g. “$10” or “$10 / $15 at the door”. Leave blank if it isn’t settled yet."
             >
               <Input density="compact" id="ev-price" value={d.price ?? ''} onChange={set('price')} />
             </FormField>
@@ -319,6 +327,28 @@ export function EventForm({
             </FormField>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
+            <FormField
+              label="Admission"
+              htmlFor="ev-admission"
+              hint="Only shows when there’s no online sale or ticket link. Leave “Not set yet” until it’s decided; the site then says nothing about it."
+            >
+              <Select
+                value={d.admission ?? 'unset'}
+                onValueChange={(v) => setD({ ...d, admission: v === 'unset' ? undefined : (v as Admission) })}
+              >
+                <SelectTrigger id="ev-admission" size="sm">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="unset">Not set yet</SelectItem>
+                  {ADMISSIONS.map((a) => (
+                    <SelectItem key={a.id} value={a.id}>
+                      {a.label}, no advance tickets
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </FormField>
             <FormField
               label="Button label (optional)"
               htmlFor="ev-cta"

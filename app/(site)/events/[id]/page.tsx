@@ -16,6 +16,7 @@ import { loadContent } from '@/lib/server/content'
 import { instagramUrl } from '@/lib/artists'
 import { categoryOf, dateParts, longDate, priceLine, sellsOnline } from '@/lib/events'
 import { site, fullAddress } from '@/lib/data/site'
+import { admissionOf } from '@/lib/data/events'
 
 type Props = { params: Promise<{ id: string }> }
 
@@ -41,6 +42,7 @@ export default async function EventPage({ params }: Props) {
   const { dow, day, month } = dateParts(event.date)
   const isPast = event.date < new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' })
   const price = priceLine(event)
+  const admission = admissionOf(event.admission)
   const lede = event.subtitle ?? event.summary
   const body = event.details ?? event.summary
   const jsonLd = {
@@ -117,9 +119,9 @@ export default async function EventPage({ params }: Props) {
                 {event.cta || 'Get tickets'} ↗
               </a>
             </Button>
-          ) : (
-            <p className="text-ink-2">{price ? 'Pay at the door.' : 'Free.'} No advance tickets for this one.</p>
-          )}
+          ) : admission ? (
+            <p className="text-ink-2">{admission.line}</p>
+          ) : null}
           <SaveShare
             title={event.title}
             url={eventPageUrl(site.url, event.id)}

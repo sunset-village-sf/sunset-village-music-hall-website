@@ -3,7 +3,7 @@
 // Shown when you and someone else changed the same fields of an event: both
 // versions side by side, pick one per field, then save again.
 
-import { DISPLAY_PLACES, type DisplayPlace, type EventCategory } from '@/lib/data/events'
+import { admissionOf, DISPLAY_PLACES, type DisplayPlace, type EventCategory } from '@/lib/data/events'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
@@ -27,7 +27,7 @@ const when = (iso: string) =>
 
 function show(key: string, v: unknown): React.ReactNode {
   if (v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0)) {
-    return key === 'display' ? 'Nowhere (draft)' : <span className="text-ink-2">(blank)</span>
+    return key === 'display' ? 'Nowhere (draft)' : key === 'admission' ? 'Not set yet' : <span className="text-ink-2">(blank)</span>
   }
   if (key === 'gallery') {
     const photos = v as { url: string; caption?: string }[]
@@ -57,6 +57,7 @@ function show(key: string, v: unknown): React.ReactNode {
       .join(', ')
   }
   if (key === 'category') return categoryLabel[v as EventCategory] ?? String(v)
+  if (key === 'admission') return admissionOf(String(v))?.label ?? String(v)
   if (key === 'ticketPrice') return `$${v}`
   if (key === 'flyer') {
     // eslint-disable-next-line @next/next/no-img-element -- uploaded blob URL

@@ -21,7 +21,7 @@ export interface Content {
 }
 
 // Online sales show only once Stripe is connected; until then an event with
-// a ticket price falls back to its ticket link or "at the door".
+// a ticket price falls back to its ticket link or its typed price.
 export function withTickets(e: Record<string, any>, sold: Map<string, number>) {
   if (!e.ticketPrice || !hasStripe()) {
     const { ticketPrice: _p, capacity: _c, ...rest } = e
