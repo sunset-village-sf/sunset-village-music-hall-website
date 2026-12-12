@@ -16,6 +16,7 @@ import { EventForm, toDraft, type EventDraft } from '@/components/internal/admin
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { isRepeatRule, ruleLabel } from '@/lib/recurrence'
 
 const TONE = { music: 'sun', dj: 'yellow', community: 'teal', workshop: 'pink' } as const
 
@@ -33,6 +34,11 @@ function Row({ e, onEdit, onCopy }: { e: VillageEvent; onEdit: () => void; onCop
           <Badge tone={TONE[cat]} size="sm">
             {categoryLabel[cat]}
           </Badge>
+          {e.seriesId && isRepeatRule(e.seriesRule) && (
+            <Badge tone="paper" size="sm">
+              {ruleLabel(e.seriesRule, e.date)}
+            </Badge>
+          )}
           {DISPLAY_PLACES.filter((p) => !showsOn(e, p.id)).map((p) => (
             <Badge key={p.id} tone="paper" size="sm">
               {p.off}
@@ -64,7 +70,12 @@ export default function EventsPage() {
   const artists = useLoad(() => getJson<Artist[]>('artists'), signedOut)
   const [editing, setEditing] = useState<EventDraft | null>(null)
   const [saved, setSaved] = useState<
-    | (VillageEvent & { calendar?: 'synced' | 'failed' | 'off'; keptFrom?: { by: string | null; fields: string[] } })
+    | (VillageEvent & {
+        calendar?: 'synced' | 'failed' | 'off'
+        keptFrom?: { by: string | null; fields: string[] }
+        seriesCount?: number
+        laterCount?: number
+      })
     | null
   >(null)
   const [syncNote, setSyncNote] = useState('')
@@ -122,7 +133,7 @@ export default function EventsPage() {
   const copy = (e: VillageEvent) => {
     // A duplicate is a new event: no id, no date, so nothing is overwritten.
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const { id: _id, date: _date, sample: _s, ...rest } = e
+    const { id: _id, date: _date, sample: _s, seriesId: _sid, seriesRule: _sr, ...rest } = e
     setSaved(null)
     setEditing(toDraft(rest))
   }
@@ -147,7 +158,9 @@ export default function EventsPage() {
       />
       {saved && (
         <Alert variant="info" className="mb-5 font-normal">
-          Saved “{saved.title}”.{' '}
+          Saved “{saved.title}”
+          {saved.seriesCount ? `: ${saved.seriesCount} dates` : ''}
+          {saved.laterCount ? `, and ${saved.laterCount} later ${saved.laterCount === 1 ? 'date' : 'dates'} in the series` : ''}.{' '}
           <a href={eventHref(saved)} target="_blank" rel="noreferrer" className="font-semibold">
             See it on the site ↗
           </a>

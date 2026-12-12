@@ -48,6 +48,10 @@ export interface VillageEvent {
   endTime?: string
   /** Set on purpose in the admin: a Google Calendar entry with no times. Otherwise a start time is required. */
   allDay?: boolean
+  /** Repeating events: each date is its own event, linked by this id. See lib/recurrence.ts. */
+  seriesId?: string
+  /** The series' rule, e.g. 'weekly' or 'monthly:4'. */
+  seriesRule?: string
   date: string // yyyy-mm-dd
   time?: string
   venue: string
