@@ -15,7 +15,7 @@ import { alertRecipients } from '../alerts'
 import { header, str, type VercelReq, type VercelRes } from '../http'
 import { defaultSubject, issueHtml } from '../newsletter-email'
 import { buildIssue, sendIssue } from './admin'
-import { SEND_HOUR, VOICE_DAYS, addDays, claimSend, isIssueDay, pacificNow, setSetting } from '../voice-schedule'
+import { SEND_HOUR, VOICE_DAYS, addDays, claimSend, clearSentNote, isIssueDay, pacificNow, setSetting } from '../voice-schedule'
 
 const nice = (iso: string) =>
   new Date(`${iso}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' })
@@ -87,7 +87,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     }
     try {
       const r = await sendIssue(i, SITE_URL)
-      await setSetting('voice_note', null)
+      await clearSentNote(s.voice_note)
       await tellTeam(
         `Village Voice sent to ${r.sent} ${r.sent === 1 ? 'person' : 'people'}`,
         `Today’s Village Voice (${i.events.length} ${i.events.length === 1 ? 'show' : 'shows'}) went to ${r.sent} of ${r.total} subscribers. The next one is ${nice(addDays(date, VOICE_DAYS))}.`,

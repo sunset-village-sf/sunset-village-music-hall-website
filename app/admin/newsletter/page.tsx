@@ -206,6 +206,7 @@ export default function NewsletterPage() {
   const { me, signedOut } = useAdmin()
   const subs = useLoad(() => getJson<Subscriber[]>('subscribers'), signedOut)
   const past = useLoad(() => getJson<Announcement[]>('announcements'), signedOut)
+  const [noteVersion, setNoteVersion] = useState(0)
   const [search, setSearch] = useState('')
   const [adding, setAdding] = useState('')
   const [error, setError] = useState('')
@@ -262,8 +263,15 @@ export default function NewsletterPage() {
             </ToggleGroup>
             {mode === 'voice' ? (
               <>
-                <VoiceSchedule />
-                <VoiceComposer active={active.length} onSent={past.reload} />
+                <VoiceSchedule noteVersion={noteVersion} onNoteSaved={() => setNoteVersion((n) => n + 1)} />
+                <VoiceComposer
+                  active={active.length}
+                  noteVersion={noteVersion}
+                  onSent={() => {
+                    past.reload()
+                    setNoteVersion((n) => n + 1)
+                  }}
+                />
               </>
             ) : (
               <Composer setup={me} active={active.length} onSent={past.reload} />

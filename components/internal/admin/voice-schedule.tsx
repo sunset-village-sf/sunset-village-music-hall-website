@@ -2,12 +2,14 @@
 
 // The automatic Village Voice: every other Monday at 6am Pacific, covering the
 // next two weeks. The team gets a preview the Sunday before. Here: turn it
-// on or off, skip the next issue, write a note for it, and see it.
+// on or off, skip the next issue, see it, and write the note for the next
+// issue (the only note: a send by hand uses it too; see use-voice-note.ts).
 
 import { useEffect, useState } from 'react'
 import { getJson, postJson } from '@/lib/admin/api'
 import { useLoad } from '@/lib/admin/use-load'
 import { useAdmin } from '@/components/internal/admin-shell'
+import { useVoiceNote } from '@/lib/admin/use-voice-note'
 import { ErrorNote, FormField, Panel } from '@/components/internal/internal-ui'
 import { EmailPreview } from '@/components/internal/admin/email-preview'
 import { NoteEditor, noteHint } from '@/components/internal/admin/note-editor'
@@ -32,27 +34,33 @@ const nice = (iso: string, weekday = true) =>
     day: 'numeric',
   })
 
-export function VoiceSchedule() {
+const saveLabel = { saved: 'Saved', saving: 'Saving…', error: 'Not saved', conflict: 'Not saved' } as const
+
+export function VoiceSchedule({ noteVersion, onNoteSaved }: { noteVersion: number; onNoteSaved: () => void }) {
   const { me, signedOut } = useAdmin()
   const { data, error, reload } = useLoad(() => getJson<VoiceState>('voice-schedule'), signedOut)
-  const [note, setNote] = useState<string | null>(null)
+  const note = useVoiceNote(data?.note, onNoteSaved)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
   const [preview, setPreview] = useState<{ html: string; defaultSubject: string; shows: number } | null>(null)
   const [showPreview, setShowPreview] = useState(false)
 
-  const draft = note ?? data?.note ?? ''
-  const noteChanged = data && note !== null && note !== data.note
+
+  // The note was saved or sent elsewhere on the page: pick up the server's state.
+  useEffect(() => {
+    if (noteVersion) reload()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [noteVersion])
 
   useEffect(() => {
     if (!showPreview || !data) return
     let live = true
     const t = setTimeout(() => {
+      // Built with the saved note, so the preview is exactly what will go out.
       postJson<{ html: string; defaultSubject: string; shows: number }>('voice-preview', {
         start: data.next,
         days: 14,
-        note: draft,
       })
         .then((p) => live && setPreview(p))
         .catch((e) => live && setErr((e as Error).message))
@@ -61,7 +69,7 @@ export function VoiceSchedule() {
       live = false
       clearTimeout(t)
     }
-  }, [showPreview, data, draft])
+  }, [showPreview, data, noteVersion])
 
   async function save(patch: Record<string, unknown>, done: string) {
     setBusy(true)
@@ -70,7 +78,6 @@ export function VoiceSchedule() {
     try {
       await postJson('voice-schedule', patch)
       setMsg(done)
-      if ('note' in patch) setNote(null)
       reload()
     } catch (e) {
       setErr((e as Error).message)
@@ -138,21 +145,67 @@ export function VoiceSchedule() {
           </div>
         )}
 
-        {data.auto && !data.skipped && (
-          <FormField
-            label={`Note for the ${nice(data.next, false)} issue (optional)`}
-            htmlFor="voice-auto-note"
-            hint={`Shown in a card above the shows. Cleared after it goes out. ${noteHint}`}
-          >
-            <NoteEditor id="voice-auto-note" value={draft} onChange={setNote} uploads={me.uploads} rows={5} />
-          </FormField>
-        )}
-        {noteChanged && (
-          <div>
-            <Button size="sm" disabled={busy} onClick={() => save({ note: draft }, 'Saved the note.')}>
-              Save note
-            </Button>
-          </div>
+        <FormField
+          label="Note for the next issue (optional)"
+          htmlFor="voice-auto-note"
+          hint={`${
+            data.auto && !data.skipped
+              ? `Goes in the ${nice(data.next, false)} issue, or in one you send by hand below if that goes first.`
+              : 'Goes in the next issue that goes out, including one you send by hand below.'
+          } Shown in a card above the shows, saved as you type, and cleared once it’s sent. ${noteHint}`}
+        >
+          {note.leftover && (
+            <Alert variant="warning" className="mb-2 flex flex-col gap-2 font-normal">
+              <p>
+                This browser has a note that was typed into the old by-hand box and never sent. It isn’t in any issue.
+              </p>
+              <p className="whitespace-pre-line text-ink-2">{note.leftover}</p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    note.setDraft(note.draft ? `${note.draft}\n\n${note.leftover}` : note.leftover)
+                    note.dropLeftover()
+                  }}
+                >
+                  Use it in this note
+                </Button>
+                <Button size="sm" variant="ghost" onClick={note.dropLeftover}>
+                  Discard it
+                </Button>
+              </div>
+            </Alert>
+          )}
+          <NoteEditor
+            id="voice-auto-note"
+            value={note.draft ?? ''}
+            onChange={note.setDraft}
+            onBlur={() => void note.flush()}
+            uploads={me.uploads}
+            rows={5}
+          />
+          <p className="mt-1 meta text-ink-2" aria-live="polite">
+            {saveLabel[note.status]}
+            {note.status === 'error' && `: ${note.error}`}
+          </p>
+        </FormField>
+        {note.theirs !== null && (
+          <Alert variant="warning" className="flex flex-col gap-2 font-normal">
+            <p>
+              <b>The saved note changed since you opened this page:</b> it went out in an issue, or someone else edited
+              it. What’s saved now:
+            </p>
+            <p className="whitespace-pre-line text-ink-2">{note.theirs || '(empty)'}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" onClick={() => note.resolve('mine')}>
+                Save mine instead
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => note.resolve('theirs')}>
+                Use what’s saved
+              </Button>
+            </div>
+          </Alert>
         )}
 
         {msg && (
