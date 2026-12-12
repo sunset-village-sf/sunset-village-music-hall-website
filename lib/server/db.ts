@@ -50,6 +50,9 @@ export const eventFromRow = (r: Record<string, any>) =>
     endTime: r.end_time,
     allDay: r.all_day || null,
     seriesId: r.series_id,
+    // Explicit both ways: false means switched off, true means on.
+    whatsUp: r.whats_up === false ? false : r.whats_up === true ? true : null,
+    flyerPost: r.flyer_post === false ? false : r.flyer_post === true ? true : null,
     seriesRule: r.series_rule,
     display: r.display,
     artists: r.artists?.length ? r.artists : null,

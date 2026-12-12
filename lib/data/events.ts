@@ -52,6 +52,10 @@ export interface VillageEvent {
   seriesId?: string
   /** The series' rule, e.g. 'weekly' or 'monthly:4'. */
   seriesRule?: string
+  /** In the Monday "What's up" image. Off for classes and rentals. Defaults on. */
+  whatsUp?: boolean
+  /** Its flyer is posted to Instagram/Facebook about 48 hours before. Defaults on. */
+  flyerPost?: boolean
   date: string // yyyy-mm-dd
   time?: string
   venue: string

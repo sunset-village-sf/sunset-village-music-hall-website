@@ -16,6 +16,12 @@ const TONES = {
   unsubscribed: 'muted',
   open: 'success',
   'coming-soon': 'yellow',
+  scheduled: 'teal',
+  draft: 'yellow',
+  skipped: 'muted',
+  posted: 'success',
+  failed: 'danger',
+  manual: 'warning',
 } as const
 
 /** Status label for internal lists. Unknown statuses render neutral. */

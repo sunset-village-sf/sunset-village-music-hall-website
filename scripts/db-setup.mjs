@@ -143,6 +143,31 @@ const schema = [
   // 'weekly' or 'monthly:N' (Nth weekday of the month). See lib/recurrence.ts.
   `alter table events add column if not exists series_id text`,
   `alter table events add column if not exists series_rule text`,
+  // Social posts (lib/server/social/posts.ts). Per event: in the Monday "What's
+  // up" image, and its flyer posted ~48 hours before. Both on unless switched off.
+  `alter table events add column if not exists whats_up boolean not null default true`,
+  `alter table events add column if not exists flyer_post boolean not null default true`,
+  `create table if not exists social_posts (
+    id serial primary key,
+    kind text not null,
+    event_id text,
+    window_start text,
+    auto boolean not null default false,
+    run_at timestamptz,
+    status text not null,
+    image_url text,
+    caption text not null default '',
+    caption_edited boolean not null default false,
+    fb_id text,
+    ig_id text,
+    error text,
+    posted_at timestamptz,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    updated_by text
+  )`,
+  `create unique index if not exists social_auto_whats_up on social_posts (window_start) where kind = 'whats_up' and auto`,
+  `create unique index if not exists social_auto_flyer on social_posts (event_id) where kind = 'event' and auto`,
   `create index if not exists events_series_idx on events (series_id, date) where series_id is not null`,
   // Links emailed to an artist so they can send their own name, bio, photo
   // and links. Only a hash of the link's secret is stored. status: sent →

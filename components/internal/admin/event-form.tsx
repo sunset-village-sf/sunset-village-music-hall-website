@@ -132,6 +132,22 @@ export function EventForm({
     }
   }
 
+  /** A draft post from the saved event, opened on the Social tab to edit and post. */
+  async function promote() {
+    if (!d.id) return
+    if (JSON.stringify({ ...d, artists: tidyArtists(d.artists ?? []) }) !== JSON.stringify(base) &&
+      !confirm('The post is made from the saved event. Promote without your unsaved changes?')) return
+    setBusy(true)
+    setError('')
+    try {
+      const r = await postJson<{ id: number }>('social-promote', { eventId: d.id })
+      window.location.href = `/admin/social?post=${r.id}`
+    } catch (err) {
+      setError((err as Error).message)
+      setBusy(false)
+    }
+  }
+
   async function remove() {
     const what = inSeries && scope === 'later' ? `“${d.title}” on this date and every later date in the series` : `“${d.title}”`
     if (!d.id || !confirm(`Delete ${what}? This removes it from the site.`)) return
@@ -353,12 +369,38 @@ export function EventForm({
               </span>
             ))}
           </div>
+          <div className="flex flex-wrap gap-x-6 gap-y-3 border-t border-border pt-3">
+            <span className="flex items-center gap-2">
+              <Checkbox
+                id="ev-whatsUp"
+                checked={d.whatsUp !== false}
+                onCheckedChange={(v) => setD({ ...d, whatsUp: v === true })}
+              />
+              <Label htmlFor="ev-whatsUp" className="font-normal">
+                Include in the Monday What’s up post
+              </Label>
+            </span>
+            <span className="flex items-center gap-2">
+              <Checkbox
+                id="ev-flyerPost"
+                checked={d.flyerPost !== false}
+                onCheckedChange={(v) => setD({ ...d, flyerPost: v === true })}
+              />
+              <Label htmlFor="ev-flyerPost" className="font-normal">
+                Post the flyer about 48 hours before
+              </Label>
+            </span>
+          </div>
           <p className="text-meta text-ink-2">
             {display.length === 0
               ? 'Not shown anywhere. Handy for a draft or a hold.'
               : !display.includes('website')
                 ? 'Hidden from the website, e.g. a private rental.'
                 : 'Untick a place to keep the event off it.'}
+          </p>
+          <p className="text-meta text-ink-2">
+            Instagram and Facebook posts only ever include events on the website. Untick these for classes and rentals.
+            A flyer post needs a flyer.
           </p>
         </fieldset>
       </Panel>
@@ -509,6 +551,18 @@ export function EventForm({
         <Button type="button" variant="outline" size="sm" onClick={() => onDone()} disabled={busy}>
           Cancel
         </Button>
+        {d.id && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={promote}
+            disabled={busy}
+            title="Make an Instagram/Facebook post from this event’s saved flyer and details, as a draft to edit"
+          >
+            Promote
+          </Button>
+        )}
         {d.id && (
           <Button type="button" variant="destructive" size="sm" onClick={remove} disabled={busy} className="ml-auto">
             Delete event
