@@ -1,7 +1,7 @@
-// One-off: turn upcoming events that were marked as holds by hand ("HOLD - Band",
-// "[Hold] Band", "Band (hold)") into real holds: tick Hold, take the word out
-// of the title. Only looks at "hold" as a tag at the start or end of the
-// title, so a name like "The Hold Steady" is left alone.
+// One-off: turn upcoming events that were marked as holds by hand, with "Hold"
+// or "HOLD" as the title's last word ("Low Tide Choir HOLD"), into real holds:
+// tick Hold and take the word off the title. Nothing else counts, so a name
+// like "The Hold Steady" or "Hold Me Closer" is left alone.
 //
 //   DATABASE_URL=… node scripts/migrate-holds.mjs          # preview, changes nothing
 //   DATABASE_URL=… node scripts/migrate-holds.mjs --apply  # make the changes
@@ -18,21 +18,15 @@ if (!process.env.DATABASE_URL) {
 const apply = process.argv.includes('--apply')
 const sql = neon(process.env.DATABASE_URL)
 
-const SEP = String.raw`[-–—:|·/,]`
-const PATTERNS = [
-  new RegExp(String.raw`^\s*[\[(]\s*hold\s*[\])]\s*${SEP}*\s*`, 'i'), // [Hold] Band, (HOLD) Band
-  new RegExp(String.raw`^\s*hold\s*\??\s*${SEP}+\s*`, 'i'), // HOLD - Band, Hold: Band
-  /^\s*HOLD\??\s+/, // HOLD Band (capitals only: "Hold Steady" stays)
-  new RegExp(String.raw`\s*[\[(]\s*hold\s*\??\s*[\])]\s*$`, 'i'), // Band (hold)
-  new RegExp(String.raw`\s*${SEP}+\s*hold\s*\??\s*$`, 'i'), // Band - HOLD
-]
+// "Band Hold", "Band HOLD", "Band - HOLD": the last word, exactly "Hold" or "HOLD".
+const LAST_WORD = /^(.*\S)\s+(?:Hold|HOLD)$/
 
-/** The title without its hold tag, or null if it has none. */
+/** The title without its last-word "Hold", or null if it doesn't end that way. */
 function untag(title) {
-  let out = title
-  for (const re of PATTERNS) out = out.replace(re, '')
-  if (out === title) return null
-  return out.replace(new RegExp(String.raw`^\s*${SEP}+\s*|\s*${SEP}+\s*$`, 'g'), '').trim() || 'TBD'
+  const m = title.trim().match(LAST_WORD)
+  if (!m) return null
+  // Drop a separator left dangling before it: "Band - HOLD" → "Band".
+  return m[1].replace(/\s*[-–—:|·/,]+$/, '').trim() || null
 }
 
 const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' })
@@ -40,7 +34,7 @@ const rows = await sql.query(`select id, title, date from events where date >= $
 const found = rows.map((r) => ({ ...r, clean: untag(r.title) })).filter((r) => r.clean)
 
 if (!found.length) {
-  console.log(`No upcoming events with "hold" in the title (checked ${rows.length}).`)
+  console.log(`No upcoming events with "Hold" or "HOLD" as the title's last word (checked ${rows.length}).`)
   process.exit(0)
 }
 for (const r of found) console.log(`${r.date}  ${JSON.stringify(r.title)}  →  hold: ${JSON.stringify(r.clean)}`)
