@@ -111,6 +111,11 @@ export default function OverviewPage() {
                 {data.upcoming.map((e) => (
                   <li key={e.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2.5">
                     <Mono className="w-28 font-medium">{shortDate(e.date)}</Mono>
+                    {e.hold && (
+                      <Badge tone="ink" size="sm">
+                        Hold
+                      </Badge>
+                    )}
                     <span className="font-semibold">{e.title}</span>
                     <span className="ml-auto text-ink-2">
                       {e.ticketPrice

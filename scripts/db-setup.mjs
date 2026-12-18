@@ -144,6 +144,9 @@ const schema = [
   `alter table events add column if not exists series_id text`,
   `alter table events add column if not exists series_rule text`,
   `create index if not exists events_series_idx on events (series_id, date) where series_id is not null`,
+  // A held date (show not confirmed yet): on Google Calendar as "HOLD: …",
+  // never on the website. See lib/data/events.ts.
+  `alter table events add column if not exists hold boolean not null default false`,
   // Links emailed to an artist so they can send their own name, bio, photo
   // and links. Only a hash of the link's secret is stored. status: sent →
   // submitted (they filled the form; can still edit) → approved or discarded

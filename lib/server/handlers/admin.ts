@@ -10,7 +10,7 @@ import { isStatusFor, type RequestKind } from '@/lib/requests'
 import { isAlertKind, type Role } from '@/lib/team'
 import { hasAlertRecipient } from '../alerts'
 import { put } from '@vercel/blob'
-import { query, hasDb, eventFromRow, tenantFromRow, getSettings } from '../db'
+import { query, transaction, hasDb, eventFromRow, tenantFromRow, getSettings } from '../db'
 import {
   currentAdmin,
   isMasterPassword,
@@ -24,7 +24,7 @@ import {
   type Admin,
 } from '../auth'
 import { hasStripe } from '../stripe'
-import { hasCalendar, upsertCalendarEvent, deleteCalendarEvent } from '../gcal'
+import { hasCalendar, upsertCalendarEvent, deleteCalendarEvent, calendarEventId, listCalendarEntryIds } from '../gcal'
 import {
   hasEmail,
   inquiryTo,
@@ -421,6 +421,7 @@ const EVENT_FIELDS = [
   ['gallery', 'gallery', 'Photos'],
   ['admission', 'admission', 'Admission'],
   ['all_day', 'allDay', 'All day'],
+  ['hold', 'hold', 'Hold'],
 ] as const
 type EventColumn = (typeof EVENT_FIELDS)[number][0]
 type EventValues = Record<EventColumn, unknown>
@@ -449,6 +450,10 @@ function parseEvent(b: Body, existing = false): EventValues {
   const endTime = allDay ? null : opt(b.endTime, 5)
   for (const t of [startTime, endTime]) if (t && !TIME.test(t)) throw new BadRequest('Times must look like 19:30')
   if (!allDay && !startTime && !existing) throw new BadRequest('Add a start time, or tick “All day” for Google Calendar')
+  // A hold may not have a write-up yet; confirming it needs one.
+  const hold = b.hold === true
+  const summary = opt(b.summary, 500)
+  if (!summary && !hold && !existing) throw new BadRequest('Add a short description. It’s what the website shows in the calendar lists')
   const capText = opt(b.capacity, 6)
   const capacity = capText === null ? null : Math.floor(Number(capText))
   if (capacity !== null && !(capacity >= 1 && capacity <= 10000)) throw new BadRequest('Capacity must be a number of tickets')
@@ -457,7 +462,7 @@ function parseEvent(b: Body, existing = false): EventValues {
     date,
     time: opt(b.time, 100),
     venue: opt(b.venue, 100) ?? 'Music Hall',
-    summary: need(opt(b.summary, 500), 'Short description'),
+    summary: summary ?? '',
     details: opt(b.details, 5000),
     price: opt(b.price, 50),
     ticket_url: ticketUrl,
@@ -475,6 +480,7 @@ function parseEvent(b: Body, existing = false): EventValues {
     gallery: cleanGallery(b.gallery),
     admission: admissionOf(b.admission)?.id ?? null,
     all_day: allDay,
+    hold,
   }
 }
 
@@ -583,12 +589,15 @@ async function saveEvent(b: Body, me: Admin) {
       const rows = await query(
         `update events set title=$3, date=$4, time=$5, venue=$6, summary=$7, details=$8, price=$9,
            ticket_url=$10, flyer=$11, ticket_price_cents=$12, capacity=$13, category=$14, kind=$15, subtitle=$16,
-           cta=$17, start_time=$18, end_time=$19, display=$20, artists=$21, gallery=$22, admission=$23, all_day=$24, sample=false, updated_at=now(), updated_by=$25
+           cta=$17, start_time=$18, end_time=$19, display=$20, artists=$21, gallery=$22, admission=$23, all_day=$24, hold=$25,
+           sample=false, updated_at=now(), updated_by=$26
          where id=$1 and updated_at::text=$2 returning *`,
         [str(b.id), row.version, ...toParams(merged), me.name],
       )
       // Saved by someone else between the read and the write: merge again.
       if (rows.length) {
+        // Was a hold until this save: its address can still follow its name and date.
+        if (row.hold) rows[0] = await followNameAndDate(rows[0])
         const saved = await withCalendar(rows[0])
         let later: { calendar: string }[] = []
         if (b.scope === 'later') {
@@ -617,15 +626,44 @@ async function saveEvent(b: Body, me: Admin) {
     const id = await uniqueId('events', slugify(`${mine.title} ${date.slice(5)}`))
     const [row] = await query(
       `insert into events (id, title, date, time, venue, summary, details, price, ticket_url, flyer, ticket_price_cents, capacity,
-         category, kind, subtitle, cta, start_time, end_time, display, artists, gallery, admission, all_day, updated_by,
+         category, kind, subtitle, cta, start_time, end_time, display, artists, gallery, admission, all_day, hold, updated_by,
          series_id, series_rule)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26) returning *`,
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27) returning *`,
       [id, ...toParams(values), me.name, seriesId, rule],
     )
     saved.push(row)
   }
   const [first, ...rest] = await inTurn(saved, withCalendar)
   return rest.length ? { ...first, seriesCount: saved.length, calendar: worst([first, ...rest]) } : first
+}
+
+/** Every table that points at an event by its id. */
+const EVENT_REFS = ['artist_links', 'artist_assets', 'orders', 'ticket_holds', 'analytics'] as const
+
+/**
+ * An event's id is its web address (/events/<id>), made from its name and date
+ * when it's added. A hold isn't on the website yet, so when it's saved its id
+ * catches up with the name and date it has now: a show held as "TBD 03-14"
+ * and confirmed as "Low Tide Choir 03-21" doesn't keep the hold's address.
+ * Its artist links and files move with it, and the old Google Calendar entry
+ * goes (the caller puts up the new one).
+ */
+async function followNameAndDate(row: Record<string, any>): Promise<Record<string, any>> {
+  const base = slugify(`${row.title} ${String(row.date).slice(5)}`) || 'item'
+  if (row.id === base || new RegExp(`^${base}-\\d+$`).test(row.id)) return row
+  const id = await uniqueId('events', base)
+  await transaction([
+    [
+      `insert into events select (jsonb_populate_record(null::events, to_jsonb(e) || jsonb_build_object('id', $2::text))).*
+       from events e where e.id = $1`,
+      [row.id, id],
+    ],
+    ...EVENT_REFS.map((t): [string, unknown[]] => [`update ${t} set event_id = $2 where event_id = $1`, [row.id, id]]),
+    [`delete from events where id = $1`, [row.id]],
+  ])
+  // If this fails, the next sync removes the leftover entry.
+  if (hasCalendar()) await deleteCalendarEvent(row.id)
+  return { ...row, id }
 }
 
 /** One at a time, so a long series doesn't hit Google Calendar's rate limit. */
@@ -767,6 +805,7 @@ const toCalendar = (r: Record<string, any>) => ({
   details: r.details,
   price: r.price,
   ticketUrl: r.ticket_url,
+  hold: r.hold,
 })
 
 /** Put the event on Google Calendar, or take it off if it isn't marked for the calendar. */
@@ -781,14 +820,25 @@ async function withCalendar(row: Record<string, any>) {
   return { ...eventFromRow(row), calendar }
 }
 
-/** Re-send every upcoming event (and remove ones not marked for the calendar): first-time setup, or catching up after Google was unreachable. */
+/**
+ * Re-send every upcoming event (and remove ones not marked for the calendar):
+ * first-time setup, or catching up after Google was unreachable. Also removes
+ * upcoming entries this sync made for events that no longer exist (a released
+ * hold, say, if Google missed the delete), so nothing is left behind.
+ */
 export async function syncCalendar() {
   if (!hasCalendar()) throw new BadRequest('Google Calendar isn’t set up yet')
   const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' })
   const rows = await query(`select * from events where date >= $1 order by date`, [today])
   let synced = 0
   for (const r of rows) if (await pushToCalendar(r)) synced++
-  return { synced, total: rows.length }
+  let removed = 0
+  const entries = await listCalendarEntryIds(today)
+  if (entries) {
+    const known = new Set((await query<{ id: string }>(`select id from events`)).map((r) => calendarEventId(r.id)))
+    for (const id of entries) if (!known.has(id) && (await deleteCalendarEvent(id, true))) removed++
+  }
+  return { synced, total: rows.length, removed }
 }
 
 // ── Shops ──────────────────────────────────────────────────────────────

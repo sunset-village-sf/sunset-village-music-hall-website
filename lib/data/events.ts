@@ -29,8 +29,12 @@ export const DISPLAY_PLACES = [
 export type DisplayPlace = (typeof DISPLAY_PLACES)[number]['id']
 export const ALL_PLACES: DisplayPlace[] = DISPLAY_PLACES.map((p) => p.id)
 
-/** Where the event shows. Missing (seed data, older rows) means everywhere. */
-export const showsOn = (e: Pick<VillageEvent, 'display'>, place: DisplayPlace) => !e.display || e.display.includes(place)
+/**
+ * Where the event shows. Missing (seed data, older rows) means everywhere.
+ * A hold never shows on the website, whatever its boxes say: they apply once it's confirmed.
+ */
+export const showsOn = (e: Pick<VillageEvent, 'display' | 'hold'>, place: DisplayPlace) =>
+  !(e.hold && place === 'website') && (!e.display || e.display.includes(place))
 
 export interface VillageEvent {
   id: string
@@ -69,6 +73,12 @@ export interface VillageEvent {
   /** Tickets available online. Admin only; the public site gets ticketsLeft. */
   capacity?: number
   ticketsLeft?: number
+  /**
+   * A date held for a show that isn't confirmed yet: on Google Calendar as
+   * "HOLD: …", never on the website. Confirming it (unticking) updates the same
+   * calendar entry; releasing it deletes the event and its calendar entry.
+   */
+  hold?: boolean
   /** Where it shows: website, Google Calendar… Empty means nowhere (a draft). */
   display?: DisplayPlace[]
   /** Who's playing, in billing order, with their socials. */

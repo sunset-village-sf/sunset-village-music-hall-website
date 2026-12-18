@@ -16,6 +16,7 @@ import {
 } from '@/lib/data/events'
 import { CATEGORIES, categoryLabel } from '@/components/brand/categories'
 import { ErrorNote, FormField, Panel } from '@/components/internal/internal-ui'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
@@ -132,9 +133,16 @@ export function EventForm({
     }
   }
 
+  // Was saved as a hold: deleting it is "releasing" the date.
+  const wasHold = Boolean(initial.id && initial.hold)
+  const confirming = wasHold && !d.hold
+
   async function remove() {
     const what = inSeries && scope === 'later' ? `“${d.title}” on this date and every later date in the series` : `“${d.title}”`
-    if (!d.id || !confirm(`Delete ${what}? This removes it from the site.`)) return
+    const ask = wasHold
+      ? `Release the hold on ${what}? It comes off Google Calendar and out of the admin.`
+      : `Delete ${what}? This removes it from the site.`
+    if (!d.id || !confirm(ask)) return
     setBusy(true)
     try {
       await postJson('event-delete', { id: d.id, scope: inSeries ? scope : undefined })
@@ -157,9 +165,30 @@ export function EventForm({
           busy={busy}
         />
       )}
+      {confirming && (
+        <Alert variant="info" className="font-normal">
+          Confirming this hold. Check the date and times, add a short description, then save. Google Calendar’s entry is
+          updated in place (no more “HOLD”), and it goes on the website if Website is ticked below.
+        </Alert>
+      )}
       <Panel title="The event">
         <div className="flex flex-col gap-4">
-          <FormField label="Event name" htmlFor="ev-title">
+          <div className="flex flex-col gap-1">
+            <span className="flex items-center gap-2">
+              <Checkbox id="ev-hold" checked={d.hold === true} onCheckedChange={(v) => setD({ ...d, hold: v === true })} />
+              <Label htmlFor="ev-hold" className="font-normal">
+                Hold: the date is held, the show isn’t confirmed yet
+              </Label>
+            </span>
+            <p className="text-meta text-ink-2">
+              {d.hold
+                ? 'Staff only: on Google Calendar as “HOLD: name”, never on the website. Untick when the show is confirmed.'
+                : wasHold
+                  ? 'Confirmed. Saving takes “HOLD” off Google Calendar.'
+                  : 'Tick to keep a date for a show that isn’t confirmed. It stays off the website.'}
+            </p>
+          </div>
+          <FormField label={d.hold ? 'Who or what is it' : 'Event name'} htmlFor="ev-title">
             <Input density="compact" id="ev-title" required value={d.title ?? ''} onChange={set('title')} />
           </FormField>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -277,7 +306,7 @@ export function EventForm({
               onCheckedChange={(v) => setD({ ...d, allDay: v === true })}
             />
             <Label htmlFor="ev-allDay" className="font-normal">
-              All day (a Google Calendar entry with no times, e.g. a hold)
+              All day (a Google Calendar entry with no times)
             </Label>
           </span>
           <FormField
@@ -290,8 +319,12 @@ export function EventForm({
               <option value="Music Hall" />
             </datalist>
           </FormField>
-          <FormField label="Short description" htmlFor="ev-summary" hint="One or two sentences. Shown in the calendar lists.">
-            <Textarea density="compact" id="ev-summary" required rows={2} value={d.summary ?? ''} onChange={set('summary')} />
+          <FormField
+            label={d.hold ? 'Short description (optional for a hold)' : 'Short description'}
+            htmlFor="ev-summary"
+            hint={d.hold ? 'Needed when you confirm it. Shown in the calendar lists.' : 'One or two sentences. Shown in the calendar lists.'}
+          >
+            <Textarea density="compact" id="ev-summary" required={!d.hold} rows={2} value={d.summary ?? ''} onChange={set('summary')} />
           </FormField>
           <FormField
             label="Full description (optional)"
@@ -344,7 +377,8 @@ export function EventForm({
               <span key={p.id} className="flex items-center gap-2">
                 <Checkbox
                   id={`ev-display-${p.id}`}
-                  checked={display.includes(p.id)}
+                  checked={display.includes(p.id) && !(d.hold && p.id === 'website')}
+                  disabled={d.hold && p.id === 'website'}
                   onCheckedChange={(v) => toggle(p.id, v === true)}
                 />
                 <Label htmlFor={`ev-display-${p.id}`} className="font-normal">
@@ -354,8 +388,10 @@ export function EventForm({
             ))}
           </div>
           <p className="text-meta text-ink-2">
-            {display.length === 0
-              ? 'Not shown anywhere. Handy for a draft or a hold.'
+            {d.hold
+              ? 'A hold stays off the website. Untick Hold above when the show is confirmed.'
+              : display.length === 0
+              ? 'Not shown anywhere. Handy for a draft.'
               : !display.includes('website')
                 ? 'Hidden from the website, e.g. a private rental.'
                 : 'Untick a place to keep the event off it.'}
@@ -504,14 +540,14 @@ export function EventForm({
       <ErrorNote>{error}</ErrorNote>
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" size="sm" disabled={busy}>
-          {busy ? 'Saving…' : d.id ? 'Save changes' : 'Add to calendar'}
+          {busy ? 'Saving…' : confirming ? 'Confirm show' : d.id ? 'Save changes' : d.hold ? 'Hold the date' : 'Add to calendar'}
         </Button>
         <Button type="button" variant="outline" size="sm" onClick={() => onDone()} disabled={busy}>
           Cancel
         </Button>
         {d.id && (
           <Button type="button" variant="destructive" size="sm" onClick={remove} disabled={busy} className="ml-auto">
-            Delete event
+            {wasHold ? 'Release hold' : 'Delete event'}
           </Button>
         )}
       </div>

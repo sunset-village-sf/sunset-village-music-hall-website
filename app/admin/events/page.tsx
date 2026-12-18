@@ -8,7 +8,7 @@ import { getJson, postJson } from '@/lib/admin/api'
 import type { Artist } from '@/lib/artists'
 import { useLoad } from '@/lib/admin/use-load'
 import { dollars, eventHref, past as pastEvents, upcoming as upcomingEvents } from '@/lib/events'
-import { DISPLAY_PLACES, showsOn, type VillageEvent } from '@/lib/data/events'
+import { ALL_PLACES, DISPLAY_PLACES, showsOn, type VillageEvent } from '@/lib/data/events'
 import { categoryLabel } from '@/components/brand/categories'
 import { useAdmin } from '@/components/internal/admin-shell'
 import { EmptyState, ErrorNote, Mono, PageHeader, Panel } from '@/components/internal/internal-ui'
@@ -23,13 +23,28 @@ const TONE = { music: 'sun', dj: 'yellow', community: 'teal', workshop: 'pink' }
 const shortDate = (iso: string) =>
   new Date(`${iso}T12:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
 
-function Row({ e, onEdit, onCopy }: { e: VillageEvent; onEdit: () => void; onCopy: () => void }) {
+function Row({
+  e,
+  onEdit,
+  onCopy,
+  onConfirm,
+}: {
+  e: VillageEvent
+  onEdit: () => void
+  onCopy: () => void
+  onConfirm: () => void
+}) {
   const cat = e.category ?? 'music'
   return (
     <li className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
       <Mono className="w-28 shrink-0 font-medium">{shortDate(e.date)}</Mono>
       <div className="min-w-0 flex-1 basis-56">
         <div className="flex flex-wrap items-center gap-2">
+          {e.hold && (
+            <Badge tone="ink" size="sm">
+              Hold
+            </Badge>
+          )}
           <span className="font-semibold">{e.title}</span>
           <Badge tone={TONE[cat]} size="sm">
             {categoryLabel[cat]}
@@ -39,7 +54,8 @@ function Row({ e, onEdit, onCopy }: { e: VillageEvent; onEdit: () => void; onCop
               {ruleLabel(e.seriesRule, e.date)}
             </Badge>
           )}
-          {DISPLAY_PLACES.filter((p) => !showsOn(e, p.id)).map((p) => (
+          {/* A hold is never on the website; the Hold badge already says so. */}
+          {DISPLAY_PLACES.filter((p) => !showsOn(e, p.id) && !(e.hold && p.id === 'website')).map((p) => (
             <Badge key={p.id} tone="paper" size="sm">
               {p.off}
             </Badge>
@@ -55,9 +71,15 @@ function Row({ e, onEdit, onCopy }: { e: VillageEvent; onEdit: () => void; onCop
         <Button variant="outline" size="sm" onClick={onEdit}>
           Edit
         </Button>
-        <Button variant="ghost" size="sm" onClick={onCopy} title="Start a new event with these details">
-          Duplicate
-        </Button>
+        {e.hold ? (
+          <Button variant="ghost" size="sm" onClick={onConfirm} title="The show is on: check the date and time, then save">
+            Confirm
+          </Button>
+        ) : (
+          <Button variant="ghost" size="sm" onClick={onCopy} title="Start a new event with these details">
+            Duplicate
+          </Button>
+        )}
       </div>
     </li>
   )
@@ -85,11 +107,12 @@ export default function EventsPage() {
     setSyncing(true)
     setSyncNote('')
     try {
-      const r = await postJson<{ synced: number; total: number }>('calendar-sync', {})
+      const r = await postJson<{ synced: number; total: number; removed?: number }>('calendar-sync', {})
+      const removed = r.removed ? ` Removed ${r.removed} leftover ${r.removed === 1 ? 'entry' : 'entries'}.` : ''
       setSyncNote(
         r.synced === r.total
-          ? `Google Calendar is up to date (${r.total} upcoming ${r.total === 1 ? 'event' : 'events'}).`
-          : `Updated ${r.synced} of ${r.total} events in Google Calendar. Try again in a minute.`,
+          ? `Google Calendar is up to date (${r.total} upcoming ${r.total === 1 ? 'event' : 'events'}).${removed}`
+          : `Updated ${r.synced} of ${r.total} events in Google Calendar. Try again in a minute.${removed}`,
       )
     } catch (e) {
       setSyncNote((e as Error).message)
@@ -102,7 +125,17 @@ export default function EventsPage() {
   if (editing) {
     return (
       <>
-        <PageHeader title={editing.id ? 'Edit event' : 'New event'} />
+        <PageHeader
+          title={
+            editing.id
+              ? editing.hold
+                ? 'Edit hold'
+                : 'Edit event'
+              : editing.hold
+                ? 'Hold a date'
+                : 'New event'
+          }
+        />
         <EventForm
           initial={editing}
           setup={me}
@@ -123,17 +156,23 @@ export default function EventsPage() {
   const past = data ? pastEvents(data) : []
   // Open the latest saved version, not the copy this page loaded (which can be
   // days old in a tab left open). The save still merges if it changes later.
-  const edit = async (e: VillageEvent) => {
+  const edit = async (e: VillageEvent, confirming = false) => {
     setSaved(null)
     const fresh = await getJson<VillageEvent[]>('events')
       .then((all) => all.find((x) => x.id === e.id))
       .catch(() => undefined)
-    setEditing(toDraft(fresh ?? e))
+    const draft = toDraft(fresh ?? e)
+    // Confirming a hold: untick Hold and put it on the website (still untickable before saving).
+    setEditing(
+      confirming
+        ? { ...draft, hold: false, display: [...new Set([...(draft.display ?? ALL_PLACES), 'website' as const])] }
+        : draft,
+    )
   }
   const copy = (e: VillageEvent) => {
     // A duplicate is a new event: no id, no date, so nothing is overwritten.
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const { id: _id, date: _date, sample: _s, seriesId: _sid, seriesRule: _sr, ...rest } = e
+    const { id: _id, date: _date, sample: _s, seriesId: _sid, seriesRule: _sr, hold: _h, ...rest } = e
     setSaved(null)
     setEditing(toDraft(rest))
   }
@@ -142,7 +181,7 @@ export default function EventsPage() {
     <>
       <PageHeader
         title="Events"
-        description="The calendar on the website. Changes show up on the site within a minute."
+        description="The calendar on the website, plus held dates (staff only). Changes show up on the site within a minute."
         actions={
           <>
             {me.calendar && (
@@ -150,6 +189,13 @@ export default function EventsPage() {
                 {syncing ? 'Syncing…' : 'Sync Google Calendar'}
               </Button>
             )}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setEditing({ venue: 'Music Hall', category: 'music', startTime: '18:00', endTime: '22:00', hold: true })}
+            >
+              + Hold a date
+            </Button>
             <Button size="sm" onClick={() => setEditing({ venue: 'Music Hall', category: 'music', startTime: '18:00', endTime: '22:00' })}>
               + Add event
             </Button>
@@ -158,13 +204,17 @@ export default function EventsPage() {
       />
       {saved && (
         <Alert variant="info" className="mb-5 font-normal">
-          Saved “{saved.title}”
+          {saved.hold ? 'Holding' : 'Saved'} “{saved.title}”
           {saved.seriesCount ? `: ${saved.seriesCount} dates` : ''}
           {saved.laterCount ? `, and ${saved.laterCount} later ${saved.laterCount === 1 ? 'date' : 'dates'} in the series` : ''}.{' '}
-          <a href={eventHref(saved)} target="_blank" rel="noreferrer" className="font-semibold">
-            See it on the site ↗
-          </a>
-          {saved.calendar === 'synced' && ' Google Calendar is updated too.'}
+          {saved.hold ? (
+            'It stays off the website until you confirm it.'
+          ) : showsOn(saved, 'website') ? (
+            <a href={eventHref(saved)} target="_blank" rel="noreferrer" className="font-semibold">
+              See it on the site ↗
+            </a>
+          ) : null}
+          {saved.calendar === 'synced' && (saved.hold ? ' It’s on Google Calendar as a hold.' : ' Google Calendar is updated too.')}
           {saved.keptFrom &&
             ` ${saved.keptFrom.by ?? 'Someone else'} had also changed ${saved.keptFrom.fields.join(', ')} while you were editing; those changes were kept.`}
         </Alert>
@@ -188,7 +238,7 @@ export default function EventsPage() {
             ) : (
               <ul className="divide-y divide-border">
                 {upcoming.map((e) => (
-                  <Row key={e.id} e={e} onEdit={() => edit(e)} onCopy={() => copy(e)} />
+                  <Row key={e.id} e={e} onEdit={() => edit(e)} onCopy={() => copy(e)} onConfirm={() => edit(e, true)} />
                 ))}
               </ul>
             )}
@@ -205,7 +255,7 @@ export default function EventsPage() {
               {showPast ? (
                 <ul className="divide-y divide-border text-ink-2">
                   {past.map((e) => (
-                    <Row key={e.id} e={e} onEdit={() => edit(e)} onCopy={() => copy(e)} />
+                    <Row key={e.id} e={e} onEdit={() => edit(e)} onCopy={() => copy(e)} onConfirm={() => edit(e, true)} />
                   ))}
                 </ul>
               ) : (
