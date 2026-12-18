@@ -425,8 +425,13 @@ const EVENT_FIELDS = [
 type EventColumn = (typeof EVENT_FIELDS)[number][0]
 type EventValues = Record<EventColumn, unknown>
 
-/** Check and tidy the form's fields into column values. */
-function parseEvent(b: Body): EventValues {
+/**
+ * Check and tidy the form's fields into column values. `existing` is for an
+ * event as it was already saved (the form's starting point, or the row now):
+ * events from before "All day" existed may have no start time, and that
+ * mustn't stop someone editing them.
+ */
+function parseEvent(b: Body, existing = false): EventValues {
   const date = need(opt(b.date, 10), 'Date')
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new BadRequest('Date must look like 2026-10-31')
   const title = need(opt(b.title, 200), 'Title')
@@ -443,7 +448,7 @@ function parseEvent(b: Body): EventValues {
   const startTime = allDay ? null : opt(b.startTime, 5)
   const endTime = allDay ? null : opt(b.endTime, 5)
   for (const t of [startTime, endTime]) if (t && !TIME.test(t)) throw new BadRequest('Times must look like 19:30')
-  if (!allDay && !startTime) throw new BadRequest('Add a start time, or tick “All day” for Google Calendar')
+  if (!allDay && !startTime && !existing) throw new BadRequest('Add a start time, or tick “All day” for Google Calendar')
   const capText = opt(b.capacity, 6)
   const capacity = capText === null ? null : Math.floor(Number(capText))
   if (capacity !== null && !(capacity >= 1 && capacity <= 10000)) throw new BadRequest('Capacity must be a number of tickets')
@@ -537,13 +542,13 @@ async function saveEvent(b: Body, me: Admin) {
       if (!row) throw new BadRequest('That event no longer exists')
       let theirs: EventValues
       try {
-        theirs = parseEvent(rowToDraft(row))
+        theirs = parseEvent(rowToDraft(row), true)
       } catch {
         theirs = Object.fromEntries(EVENT_FIELDS.map(([col]) => [col, row[col]])) as EventValues
       }
       // Without a base (an old open tab from before this change), there's
       // nothing to merge against: treat everything as "mine", as before.
-      const base = b.base && typeof b.base === 'object' ? parseEvent(b.base as Body) : theirs
+      const base = b.base && typeof b.base === 'object' ? parseEvent(b.base as Body, true) : theirs
       // Choices from the "you both changed this" screen, if it was made
       // against what's saved now (not an even newer save).
       const picks: Record<string, unknown> =

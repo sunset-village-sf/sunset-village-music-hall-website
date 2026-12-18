@@ -150,7 +150,7 @@ export default function EventsPage() {
                 {syncing ? 'Syncing…' : 'Sync Google Calendar'}
               </Button>
             )}
-            <Button size="sm" onClick={() => setEditing({ venue: 'Music Hall', category: 'music' })}>
+            <Button size="sm" onClick={() => setEditing({ venue: 'Music Hall', category: 'music', startTime: '18:00', endTime: '22:00' })}>
               + Add event
             </Button>
           </>
