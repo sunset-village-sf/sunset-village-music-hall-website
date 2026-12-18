@@ -922,7 +922,10 @@ export async function syncCalendar() {
   let synced = 0
   for (const r of rows) if (await pushToCalendar(r)) synced++
   let removed = 0
-  const entries = await listCalendarEntryIds(today)
+  // Only the live site's database knows every event on the calendar. A preview
+  // deploy can run on a copy (a Neon branch) that lacks newer events, and must
+  // never sweep the shared calendar.
+  const entries = process.env.VERCEL_ENV === 'preview' ? null : await listCalendarEntryIds(today)
   if (entries) {
     const known = new Set((await query<{ id: string }>(`select id from events`)).map((r) => calendarEventId(r.id)))
     for (const id of entries) if (!known.has(id) && (await deleteCalendarEvent(id, true))) removed++
