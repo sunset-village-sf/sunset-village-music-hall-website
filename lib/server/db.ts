@@ -61,6 +61,8 @@ export const eventFromRow = (r: Record<string, any>) =>
     seriesRule: r.series_rule,
     display: r.display,
     hold: r.hold || null,
+    holdRank: r.hold ? r.hold_rank : null,
+    bookedBy: r.booked_by,
     artists: r.artists?.length ? r.artists : null,
     gallery: r.gallery?.length ? r.gallery : null,
     sample: r.sample || null,

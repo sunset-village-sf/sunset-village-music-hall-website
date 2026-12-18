@@ -3,12 +3,13 @@
 // Events: list upcoming and past, add / edit / duplicate / delete, upload a
 // flyer. Saved changes show on the public site within about a minute.
 
+import Link from 'next/link'
 import { useState } from 'react'
-import { getJson, postJson } from '@/lib/admin/api'
+import { getJson, postJson, type AdminUser } from '@/lib/admin/api'
 import type { Artist } from '@/lib/artists'
 import { useLoad } from '@/lib/admin/use-load'
 import { dollars, eventHref, past as pastEvents, upcoming as upcomingEvents } from '@/lib/events'
-import { ALL_PLACES, DISPLAY_PLACES, showsOn, type VillageEvent } from '@/lib/data/events'
+import { DISPLAY_PLACES, holdLabel, showsOn, type VillageEvent } from '@/lib/data/events'
 import { categoryLabel } from '@/components/brand/categories'
 import { useAdmin } from '@/components/internal/admin-shell'
 import { EmptyState, ErrorNote, Mono, PageHeader, Panel } from '@/components/internal/internal-ui'
@@ -25,11 +26,13 @@ const shortDate = (iso: string) =>
 
 function Row({
   e,
+  booker,
   onEdit,
   onCopy,
   onConfirm,
 }: {
   e: VillageEvent
+  booker?: string
   onEdit: () => void
   onCopy: () => void
   onConfirm: () => void
@@ -42,7 +45,7 @@ function Row({
         <div className="flex flex-wrap items-center gap-2">
           {e.hold && (
             <Badge tone="ink" size="sm">
-              Hold
+              {holdLabel(e)}
             </Badge>
           )}
           <span className="font-semibold">{e.title}</span>
@@ -62,7 +65,12 @@ function Row({
           ))}
         </div>
         <div className="truncate text-meta text-ink-2">
-          {[e.time, e.venue, e.ticketPrice ? `Online tickets ${dollars(e.ticketPrice)}` : e.ticketUrl ? 'Tickets link' : e.price]
+          {[
+            e.time,
+            e.venue,
+            e.ticketPrice ? `Online tickets ${dollars(e.ticketPrice)}` : e.ticketUrl ? 'Tickets link' : e.price,
+            booker && `Booked by ${booker}`,
+          ]
             .filter(Boolean)
             .join(' · ')}
         </div>
@@ -90,7 +98,12 @@ export default function EventsPage() {
   const { data, error, reload } = useLoad(() => getJson<VillageEvent[]>('events'), signedOut)
   // Artist records, newest first: name suggestions in the lineup editor.
   const artists = useLoad(() => getJson<Artist[]>('artists'), signedOut)
+  // The team: "Booked by" choices and names.
+  const team = useLoad(() => getJson<AdminUser[]>('admins'), signedOut)
+  const bookerName = (e: VillageEvent) => team.data?.find((t) => t.id === e.bookedBy)?.name
   const [editing, setEditing] = useState<EventDraft | null>(null)
+  // Opened with "Confirm" on a hold.
+  const [confirmingHold, setConfirmingHold] = useState(false)
   const [saved, setSaved] = useState<
     | (VillageEvent & {
         calendar?: 'synced' | 'failed' | 'off'
@@ -140,6 +153,9 @@ export default function EventsPage() {
           initial={editing}
           setup={me}
           knownArtists={artists.data ?? []}
+          others={data ?? []}
+          team={team.data ?? []}
+          confirmHold={confirmingHold}
           onDone={(ev) => {
             setEditing(null)
             artists.reload()
@@ -161,20 +177,20 @@ export default function EventsPage() {
     const fresh = await getJson<VillageEvent[]>('events')
       .then((all) => all.find((x) => x.id === e.id))
       .catch(() => undefined)
-    const draft = toDraft(fresh ?? e)
-    // Confirming a hold: untick Hold and put it on the website (still untickable before saving).
-    setEditing(
-      confirming
-        ? { ...draft, hold: false, display: [...new Set([...(draft.display ?? ALL_PLACES), 'website' as const])] }
-        : draft,
-    )
+    setConfirmingHold(confirming)
+    setEditing(toDraft(fresh ?? e))
+  }
+  // A new event (or a copy) is booked by whoever adds it.
+  const start = (draft: EventDraft) => {
+    setSaved(null)
+    setConfirmingHold(false)
+    setEditing({ venue: 'Music Hall', category: 'music', startTime: '18:00', endTime: '22:00', ...draft, bookedBy: me.admin.id })
   }
   const copy = (e: VillageEvent) => {
     // A duplicate is a new event: no id, no date, so nothing is overwritten.
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     const { id: _id, date: _date, sample: _s, seriesId: _sid, seriesRule: _sr, hold: _h, ...rest } = e
-    setSaved(null)
-    setEditing(toDraft(rest))
+    start(toDraft(rest))
   }
 
   return (
@@ -184,6 +200,9 @@ export default function EventsPage() {
         description="The calendar on the website, plus held dates (staff only). Changes show up on the site within a minute."
         actions={
           <>
+            <Button size="sm" variant="ghost" asChild>
+              <Link href="/admin/events/booked">Shows by booker</Link>
+            </Button>
             {me.calendar && (
               <Button size="sm" variant="outline" onClick={syncCalendar} disabled={syncing}>
                 {syncing ? 'Syncing…' : 'Sync Google Calendar'}
@@ -192,11 +211,11 @@ export default function EventsPage() {
             <Button
               size="sm"
               variant="outline"
-              onClick={() => setEditing({ venue: 'Music Hall', category: 'music', startTime: '18:00', endTime: '22:00', hold: true })}
+              onClick={() => start({ hold: true })}
             >
               + Hold a date
             </Button>
-            <Button size="sm" onClick={() => setEditing({ venue: 'Music Hall', category: 'music', startTime: '18:00', endTime: '22:00' })}>
+            <Button size="sm" onClick={() => start({})}>
               + Add event
             </Button>
           </>
@@ -238,7 +257,7 @@ export default function EventsPage() {
             ) : (
               <ul className="divide-y divide-border">
                 {upcoming.map((e) => (
-                  <Row key={e.id} e={e} onEdit={() => edit(e)} onCopy={() => copy(e)} onConfirm={() => edit(e, true)} />
+                  <Row key={e.id} e={e} booker={bookerName(e)} onEdit={() => edit(e)} onCopy={() => copy(e)} onConfirm={() => edit(e, true)} />
                 ))}
               </ul>
             )}
@@ -255,7 +274,7 @@ export default function EventsPage() {
               {showPast ? (
                 <ul className="divide-y divide-border text-ink-2">
                   {past.map((e) => (
-                    <Row key={e.id} e={e} onEdit={() => edit(e)} onCopy={() => copy(e)} onConfirm={() => edit(e, true)} />
+                    <Row key={e.id} e={e} booker={bookerName(e)} onEdit={() => edit(e)} onCopy={() => copy(e)} onConfirm={() => edit(e, true)} />
                   ))}
                 </ul>
               ) : (

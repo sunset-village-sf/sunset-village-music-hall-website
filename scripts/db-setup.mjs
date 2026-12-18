@@ -147,6 +147,8 @@ const schema = [
   // A held date (show not confirmed yet): on Google Calendar as "HOLD: …",
   // never on the website. See lib/data/events.ts.
   `alter table events add column if not exists hold boolean not null default false`,
+  // Holds on the same date are ranked: 1 = first call. Kept 1, 2, 3… by the admin.
+  `alter table events add column if not exists hold_rank int`,
   // Links emailed to an artist so they can send their own name, bio, photo
   // and links. Only a hash of the link's secret is stored. status: sent →
   // submitted (they filled the form; can still edit) → approved or discarded
@@ -245,6 +247,9 @@ const schema = [
     visitor text
   )`,
   `create index if not exists analytics_at on analytics (at)`,
+  // Who booked the show (for the "Shows by booker" report). Null: not recorded.
+  // After admins, which it points at.
+  `alter table events add column if not exists booked_by int references admins(id) on delete set null`,
 ]
 
 for (const stmt of schema) await sql.query(stmt)

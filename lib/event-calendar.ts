@@ -27,6 +27,10 @@ export interface CalendarSource {
   ticketUrl?: string | null
   /** A held date: no public page yet. */
   hold?: boolean | null
+  /** A hold's place in line on its date (1 = first call). */
+  holdRank?: number | null
+  /** Initials of who booked it, e.g. "DB". */
+  bookerInitials?: string | null
 }
 
 export const addDays = (date: string, n: number) => {

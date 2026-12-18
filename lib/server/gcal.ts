@@ -15,6 +15,7 @@
 
 import { createHash, createSign } from 'node:crypto'
 import { SITE_URL } from './email'
+import { ordinal } from '@/lib/data/events'
 import {
   calendarDescription,
   calendarLocation,
@@ -100,11 +101,15 @@ async function gcal(method: string, path: string, body?: unknown): Promise<Respo
 /** Calendar event IDs allow a–v and 0–9 only; a hex hash fits. */
 export const calendarEventId = (siteId: string) => `sv${createHash('sha1').update(siteId).digest('hex')}`
 
+/** "HOLD 1st (DB)", the way bookers wrote holds by hand. */
+const holdTag = (e: CalendarSource) =>
+  ['HOLD', e.holdRank ? ordinal(e.holdRank) : '', e.bookerInitials ? `(${e.bookerInitials})` : ''].filter(Boolean).join(' ')
+
 /** Google's "Graphite": holds read as tentative next to confirmed shows. */
 const HOLD_COLOR = '8'
 
 /**
- * A hold is "HOLD: name" in gray, with no link to a page that doesn't exist
+ * A hold is "HOLD 1st (DB): name" in gray, with no link to a page that doesn't exist
  * yet. Updates replace the whole entry (PUT), so once it's confirmed the
  * label, color and anything else from the hold are gone.
  */
@@ -113,7 +118,7 @@ export function calendarEvent(e: CalendarSource) {
   return {
     id: calendarEventId(e.id),
     status: 'confirmed',
-    summary: e.hold ? `HOLD: ${e.title}` : e.title,
+    summary: e.hold ? `${holdTag(e)}: ${e.title}` : e.title,
     description: calendarDescription(e, page),
     location: calendarLocation(e),
     ...calendarTimes(e),

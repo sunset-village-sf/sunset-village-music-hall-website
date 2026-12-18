@@ -4,11 +4,12 @@
 // stores cents.
 
 import { useState, type FormEvent } from 'react'
-import { ConflictError, postJson, type Setup } from '@/lib/admin/api'
+import { ConflictError, postJson, type AdminUser, type Setup } from '@/lib/admin/api'
 import {
   ADMISSIONS,
   ALL_PLACES,
   DISPLAY_PLACES,
+  holdLabel,
   type Admission,
   type DisplayPlace,
   type EventCategory,
@@ -29,13 +30,17 @@ import type { Artist } from '@/lib/artists'
 import { EditConflict, type EventConflict, type Pick } from './edit-conflict'
 import { ArtistLinksPanel } from './artist-links-panel'
 import { ShowFilesPanel } from './show-files-panel'
+import { SameDate, THIS, byRank } from './hold-priority'
+import { Badge } from '@/components/ui/badge'
 import { GalleryPanel } from './gallery-panel'
 import { getJson } from '@/lib/admin/api'
 import { useLoad } from '@/lib/admin/use-load'
 import { isPreviewable, type Asset } from '@/lib/assets'
 import { MAX_SERIES_DATES, isRepeatRule, ruleLabel, rulesFor, seriesDates, type RepeatRule } from '@/lib/recurrence'
 
-export type EventDraft = Omit<Partial<VillageEvent>, 'ticketPrice' | 'capacity' | 'artists'> & {
+export type EventDraft = Omit<Partial<VillageEvent>, 'ticketPrice' | 'capacity' | 'artists' | 'bookedBy'> & {
+  /** null: "Not set" picked on purpose (a new event otherwise defaults to whoever adds it). */
+  bookedBy?: number | null
   ticketPrice?: string
   capacity?: string
   artists?: ArtistDraft[]
@@ -55,15 +60,32 @@ export function EventForm({
   initial,
   setup,
   knownArtists = [],
+  others = [],
+  team = [],
+  confirmHold = false,
   onDone,
 }: {
   initial: EventDraft
   setup: Setup
   /** Artists from other events, for name suggestions. */
   knownArtists?: Artist[]
+  /** Every saved event, to flag others on the same date. */
+  others?: VillageEvent[]
+  /** The team, for "Booked by". */
+  team?: AdminUser[]
+  /** Opened with "Confirm" on a hold: start with Hold unticked and Website ticked (the saved hold stays the merge base). */
+  confirmHold?: boolean
   onDone: (saved?: VillageEvent) => void
 }) {
-  const [d, setD] = useState<EventDraft>(initial)
+  const [d, setD] = useState<EventDraft>(() =>
+    confirmHold && initial.hold
+      ? { ...initial, hold: false, display: [...new Set([...(initial.display ?? ALL_PLACES), 'website' as const])] }
+      : initial,
+  )
+  // Holds released from this form (other holds on the date), hidden straight away.
+  const [released, setReleased] = useState<string[]>([])
+  // A priority order picked in the dialog, if any.
+  const [pickedOrder, setPickedOrder] = useState<string[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [showArtistErrors, setShowArtistErrors] = useState(false)
@@ -109,6 +131,7 @@ export function EventForm({
     setError('')
     try {
       const resolve = conflict ? { ...picks, version: conflict.version } : undefined
+      const holdOrder = d.hold && pickedOrder ? order : undefined
       onDone(
         await postJson<VillageEvent>('event-save', {
           ...d,
@@ -117,6 +140,7 @@ export function EventForm({
           base,
           resolve,
           scope: inSeries ? scope : undefined,
+          holdOrder,
         }),
       )
     } catch (err) {
@@ -136,6 +160,32 @@ export function EventForm({
   // Was saved as a hold: deleting it is "releasing" the date.
   const wasHold = Boolean(initial.id && initial.hold)
   const confirming = wasHold && !d.hold
+
+  // Everything else on this date, and the holds' priority order with this one in it.
+  const sameDay = d.date ? others.filter((o) => o.date === d.date && o.id !== d.id && !released.includes(o.id)) : []
+  const standing = sameDay.filter((o) => o.hold).sort(byRank).map((o) => o.id)
+  // Where this hold stands before anyone reorders: its saved place if it stays on its date, else the back.
+  if (wasHold && initial.date === d.date && initial.holdRank) standing.splice(initial.holdRank - 1, 0, THIS)
+  else standing.push(THIS)
+  // A picked order only counts while it's about the same holds (not after a date change).
+  const order =
+    pickedOrder && pickedOrder.length === standing.length && standing.every((id) => pickedOrder.includes(id))
+      ? pickedOrder
+      : standing
+  const rank = order.indexOf(THIS) + 1
+
+  async function release(e: VillageEvent) {
+    if (!confirm(`Release the hold on “${e.title}”? It comes off Google Calendar and out of the admin.`)) return
+    setBusy(true)
+    try {
+      await postJson('event-delete', { id: e.id })
+      setReleased([...released, e.id])
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function remove() {
     const what = inSeries && scope === 'later' ? `“${d.title}” on this date and every later date in the series` : `“${d.title}”`
@@ -174,23 +224,48 @@ export function EventForm({
       <Panel title="The event">
         <div className="flex flex-col gap-4">
           <div className="flex flex-col gap-1">
-            <span className="flex items-center gap-2">
+            <span className="flex flex-wrap items-center gap-2">
               <Checkbox id="ev-hold" checked={d.hold === true} onCheckedChange={(v) => setD({ ...d, hold: v === true })} />
               <Label htmlFor="ev-hold" className="font-normal">
                 Hold: the date is held, the show isn’t confirmed yet
               </Label>
+              {d.hold && d.date && (
+                <Badge tone="ink" size="sm">
+                  {holdLabel({ holdRank: rank })}
+                </Badge>
+              )}
             </span>
             <p className="text-meta text-ink-2">
               {d.hold
-                ? 'Staff only: on Google Calendar as “HOLD: name”, never on the website. Untick when the show is confirmed.'
+                ? 'Staff only: on Google Calendar as “HOLD 1st (DB): name”, never on the website. Untick when the show is confirmed.'
                 : wasHold
                   ? 'Confirmed. Saving takes “HOLD” off Google Calendar.'
                   : 'Tick to keep a date for a show that isn’t confirmed. It stays off the website.'}
             </p>
           </div>
-          <FormField label={d.hold ? 'Who or what is it' : 'Event name'} htmlFor="ev-title">
-            <Input density="compact" id="ev-title" required value={d.title ?? ''} onChange={set('title')} />
-          </FormField>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <FormField label={d.hold ? 'Who or what is it' : 'Event name'} htmlFor="ev-title">
+              <Input density="compact" id="ev-title" required value={d.title ?? ''} onChange={set('title')} />
+            </FormField>
+            <FormField label="Booked by" htmlFor="ev-bookedBy" hint="For the Shows by booker report.">
+              <Select
+                value={d.bookedBy ? String(d.bookedBy) : 'none'}
+                onValueChange={(v) => setD({ ...d, bookedBy: v === 'none' ? null : Number(v) })}
+              >
+                <SelectTrigger id="ev-bookedBy" size="sm">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">Not set</SelectItem>
+                  {team.map((t) => (
+                    <SelectItem key={t.id} value={String(t.id)}>
+                      {t.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </FormField>
+          </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField label="Category" htmlFor="ev-category" hint="Sets the color and the filter on the Events page.">
               <Select value={d.category ?? 'music'} onValueChange={(v) => setD({ ...d, category: v as EventCategory })}>
@@ -221,6 +296,21 @@ export function EventForm({
               <Input density="compact" id="ev-time" value={d.time ?? ''} onChange={set('time')} />
             </FormField>
           </div>
+          {d.date && (
+            <SameDate
+              key={d.date}
+              date={d.date}
+              title={d.title ?? ''}
+              hold={d.hold === true}
+              confirming={confirming}
+              sameDay={sameDay}
+              order={order}
+              onOrder={setPickedOrder}
+              team={team}
+              onRelease={release}
+              busy={busy}
+            />
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField
               label="Start time"
