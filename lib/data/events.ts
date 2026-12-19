@@ -29,8 +29,12 @@ export const DISPLAY_PLACES = [
 export type DisplayPlace = (typeof DISPLAY_PLACES)[number]['id']
 export const ALL_PLACES: DisplayPlace[] = DISPLAY_PLACES.map((p) => p.id)
 
-/** Where the event shows. Missing (seed data, older rows) means everywhere. */
-export const showsOn = (e: Pick<VillageEvent, 'display'>, place: DisplayPlace) => !e.display || e.display.includes(place)
+/**
+ * Where the event shows. Missing (seed data, older rows) means everywhere.
+ * A hold never shows on the website, whatever its boxes say: they apply once it's confirmed.
+ */
+export const showsOn = (e: Pick<VillageEvent, 'display' | 'hold'>, place: DisplayPlace) =>
+  !(e.hold && place === 'website') && (!e.display || e.display.includes(place))
 
 export interface VillageEvent {
   id: string
@@ -69,6 +73,16 @@ export interface VillageEvent {
   /** Tickets available online. Admin only; the public site gets ticketsLeft. */
   capacity?: number
   ticketsLeft?: number
+  /**
+   * A date held for a show that isn't confirmed yet: on Google Calendar as
+   * "HOLD: …", never on the website. Confirming it (unticking) updates the same
+   * calendar entry; releasing it deletes the event and its calendar entry.
+   */
+  hold?: boolean
+  /** A hold's place in line for its date: 1 = first call on the date. Kept 1, 2, 3… with no gaps. */
+  holdRank?: number
+  /** The team member (admin id) who booked it. Defaults to whoever added it. */
+  bookedBy?: number
   /** Where it shows: website, Google Calendar… Empty means nowhere (a draft). */
   display?: DisplayPlace[]
   /** Who's playing, in billing order, with their socials. */
@@ -176,3 +190,23 @@ export function fmtDateLong(iso: string): string {
 }
 
 export const dollars = (cents: number) => `$${(cents / 100).toFixed(cents % 100 === 0 ? 0 : 2)}`
+
+/** 1 → "1st", 2 → "2nd", 11 → "11th". */
+export const ordinal = (n: number) => {
+  const tens = n % 100
+  const suffix = tens >= 11 && tens <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'
+  return `${n}${suffix}`
+}
+
+/** The tag a hold wears in the admin: "Hold · 1st priority". */
+export const holdLabel = (e: Pick<VillageEvent, 'holdRank'>) =>
+  e.holdRank ? `Hold · ${ordinal(e.holdRank)} priority` : 'Hold'
+
+/** "Danny Brown" → "DB". For calendar titles, where a full name is too long. */
+export const initialsOf = (name: string) =>
+  name
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => w[0]!.toUpperCase())
+    .join('')
+    .slice(0, 3)

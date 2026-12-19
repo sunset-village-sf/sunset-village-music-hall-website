@@ -44,7 +44,8 @@ export async function loadContent(): Promise<Content> {
       events: events
         .map((r) => eventFromRow(r) as VillageEvent)
         .filter((e) => showsOn(e, 'website'))
-        .map((e) => withTickets(e, sold) as VillageEvent),
+        // Who booked it is staff-only.
+        .map(({ bookedBy: _b, holdRank: _r, ...e }) => withTickets(e, sold) as VillageEvent),
       tenants: tenants.map((r) => tenantFromRow(r) as Tenant),
       bookingFormUrl: settings.booking_form_url ?? null,
     }

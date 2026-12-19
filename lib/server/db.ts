@@ -14,6 +14,14 @@ export async function query<T = Record<string, unknown>>(text: string, params: u
   return (await client.query(text, params)) as T[]
 }
 
+/** Several statements in one transaction: all of them happen, or none. */
+export async function transaction(statements: [text: string, params?: unknown[]][]) {
+  if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL not set')
+  client ??= neon(process.env.DATABASE_URL)
+  const c = client
+  await c.transaction(statements.map(([text, params]) => c.query(text, params ?? [])))
+}
+
 /** Site settings edited in the admin, as {key: value}. */
 export async function getSettings(): Promise<Record<string, string>> {
   const rows = await query<{ key: string; value: string | null }>(`select key, value from settings`)
@@ -52,6 +60,9 @@ export const eventFromRow = (r: Record<string, any>) =>
     seriesId: r.series_id,
     seriesRule: r.series_rule,
     display: r.display,
+    hold: r.hold || null,
+    holdRank: r.hold ? r.hold_rank : null,
+    bookedBy: r.booked_by,
     artists: r.artists?.length ? r.artists : null,
     gallery: r.gallery?.length ? r.gallery : null,
     sample: r.sample || null,

@@ -15,6 +15,7 @@
 
 import { createHash, createSign } from 'node:crypto'
 import { SITE_URL } from './email'
+import { ordinal } from '@/lib/data/events'
 import {
   calendarDescription,
   calendarLocation,
@@ -100,16 +101,29 @@ async function gcal(method: string, path: string, body?: unknown): Promise<Respo
 /** Calendar event IDs allow a–v and 0–9 only; a hex hash fits. */
 export const calendarEventId = (siteId: string) => `sv${createHash('sha1').update(siteId).digest('hex')}`
 
+/** "HOLD 1st (DB)", the way bookers wrote holds by hand. */
+const holdTag = (e: CalendarSource) =>
+  ['HOLD', e.holdRank ? ordinal(e.holdRank) : '', e.bookerInitials ? `(${e.bookerInitials})` : ''].filter(Boolean).join(' ')
+
+/** Google's "Graphite": holds read as tentative next to confirmed shows. */
+const HOLD_COLOR = '8'
+
+/**
+ * A hold is "HOLD 1st (DB): name" in gray, with no link to a page that doesn't exist
+ * yet. Updates replace the whole entry (PUT), so once it's confirmed the
+ * label, color and anything else from the hold are gone.
+ */
 export function calendarEvent(e: CalendarSource) {
-  const page = eventPageUrl(SITE_URL, e.id)
+  const page = e.hold ? null : eventPageUrl(SITE_URL, e.id)
   return {
     id: calendarEventId(e.id),
     status: 'confirmed',
-    summary: e.title,
+    summary: e.hold ? `${holdTag(e)}: ${e.title}` : e.title,
     description: calendarDescription(e, page),
     location: calendarLocation(e),
     ...calendarTimes(e),
-    source: { title: 'Sunset Village Music Hall', url: page },
+    ...(e.hold ? { colorId: HOLD_COLOR } : {}),
+    ...(page ? { source: { title: 'Sunset Village Music Hall', url: page } } : {}),
   }
 }
 
@@ -130,15 +144,44 @@ export async function upsertCalendarEvent(e: CalendarSource): Promise<boolean> {
   }
 }
 
-/** Remove the event from Google Calendar. Already gone counts as success. */
-export async function deleteCalendarEvent(siteId: string): Promise<boolean> {
+/** Remove the event from Google Calendar (by site id, or by entry id when `entryId`). Already gone counts as success. */
+export async function deleteCalendarEvent(siteId: string, entryId = false): Promise<boolean> {
   if (!hasCalendar()) return false
   try {
-    const res = await gcal('DELETE', `/events/${calendarEventId(siteId)}`)
+    const res = await gcal('DELETE', `/events/${entryId ? siteId : calendarEventId(siteId)}`)
     if (!res.ok && res.status !== 404 && res.status !== 410) throw new Error(`${res.status} ${(await res.text()).slice(0, 300)}`)
     return true
   } catch (err) {
     console.error('calendar: delete failed', siteId, err)
     return false
+  }
+}
+
+/** An entry this sync made: "sv" + a sha1. Anything else on the calendar was added by hand and is never touched. */
+const OURS = /^sv[0-9a-f]{40}$/
+
+/** Ids of this sync's entries from `fromDate` (yyyy-mm-dd) on, or null if Google couldn't be asked. */
+export async function listCalendarEntryIds(fromDate: string): Promise<string[] | null> {
+  if (!hasCalendar()) return null
+  try {
+    const ids: string[] = []
+    let page = ''
+    do {
+      const q = new URLSearchParams({
+        timeMin: `${fromDate}T00:00:00Z`,
+        maxResults: '2500',
+        fields: 'items(id),nextPageToken',
+        ...(page && { pageToken: page }),
+      })
+      const res = await gcal('GET', `/events?${q}`)
+      if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 300)}`)
+      const data: { items?: { id: string }[]; nextPageToken?: string } = await res.json()
+      for (const item of data.items ?? []) if (OURS.test(item.id)) ids.push(item.id)
+      page = data.nextPageToken ?? ''
+    } while (page)
+    return ids
+  } catch (err) {
+    console.error('calendar: list failed', err)
+    return null
   }
 }

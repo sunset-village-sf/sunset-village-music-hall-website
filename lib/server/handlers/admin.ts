@@ -10,7 +10,7 @@ import { isStatusFor, type RequestKind } from '@/lib/requests'
 import { isAlertKind, type Role } from '@/lib/team'
 import { hasAlertRecipient } from '../alerts'
 import { put } from '@vercel/blob'
-import { query, hasDb, eventFromRow, tenantFromRow, getSettings } from '../db'
+import { query, transaction, hasDb, eventFromRow, tenantFromRow, getSettings } from '../db'
 import {
   currentAdmin,
   isMasterPassword,
@@ -24,7 +24,7 @@ import {
   type Admin,
 } from '../auth'
 import { hasStripe } from '../stripe'
-import { hasCalendar, upsertCalendarEvent, deleteCalendarEvent } from '../gcal'
+import { hasCalendar, upsertCalendarEvent, deleteCalendarEvent, calendarEventId, listCalendarEntryIds } from '../gcal'
 import {
   hasEmail,
   inquiryTo,
@@ -48,7 +48,7 @@ import { todayISO, upcoming } from '@/lib/events'
 import { isRepeatRule, rulesFor, seriesDates } from '@/lib/recurrence'
 import { randomUUID } from 'node:crypto'
 import { str, opt, clientIp, isEmail, type VercelReq, type VercelRes } from '../http'
-import { admissionOf, ALL_PLACES, MAX_GALLERY, showsOn, type DisplayPlace, type GalleryPhoto, type VillageEvent } from '@/lib/data/events'
+import { admissionOf, ALL_PLACES, MAX_GALLERY, initialsOf, showsOn, type DisplayPlace, type GalleryPhoto, type VillageEvent } from '@/lib/data/events'
 import { MAX_ARTISTS, MAX_BIO, facebookUrl, instagramHandle, isUploadedImage, websiteUrl, type Artist } from '@/lib/artists'
 import { VOICE_DAYS, clearSentNote, setSetting, voiceState } from '../voice-schedule'
 import { lineupIndex, linkArtists, listArtists, updateArtist } from '../artists'
@@ -421,6 +421,8 @@ const EVENT_FIELDS = [
   ['gallery', 'gallery', 'Photos'],
   ['admission', 'admission', 'Admission'],
   ['all_day', 'allDay', 'All day'],
+  ['hold', 'hold', 'Hold'],
+  ['booked_by', 'bookedBy', 'Booked by'],
 ] as const
 type EventColumn = (typeof EVENT_FIELDS)[number][0]
 type EventValues = Record<EventColumn, unknown>
@@ -449,6 +451,10 @@ function parseEvent(b: Body, existing = false): EventValues {
   const endTime = allDay ? null : opt(b.endTime, 5)
   for (const t of [startTime, endTime]) if (t && !TIME.test(t)) throw new BadRequest('Times must look like 19:30')
   if (!allDay && !startTime && !existing) throw new BadRequest('Add a start time, or tick “All day” for Google Calendar')
+  // A hold may not have a write-up yet; confirming it needs one.
+  const hold = b.hold === true
+  const summary = opt(b.summary, 500)
+  if (!summary && !hold && !existing) throw new BadRequest('Add a short description. It’s what the website shows in the calendar lists')
   const capText = opt(b.capacity, 6)
   const capacity = capText === null ? null : Math.floor(Number(capText))
   if (capacity !== null && !(capacity >= 1 && capacity <= 10000)) throw new BadRequest('Capacity must be a number of tickets')
@@ -457,7 +463,7 @@ function parseEvent(b: Body, existing = false): EventValues {
     date,
     time: opt(b.time, 100),
     venue: opt(b.venue, 100) ?? 'Music Hall',
-    summary: need(opt(b.summary, 500), 'Short description'),
+    summary: summary ?? '',
     details: opt(b.details, 5000),
     price: opt(b.price, 50),
     ticket_url: ticketUrl,
@@ -475,7 +481,15 @@ function parseEvent(b: Body, existing = false): EventValues {
     gallery: cleanGallery(b.gallery),
     admission: admissionOf(b.admission)?.id ?? null,
     all_day: allDay,
+    hold,
+    booked_by: bookedBy(b.bookedBy),
   }
+}
+
+/** A team member's id from the form, or null for "Not set". Checked against the team in saveEvent. */
+function bookedBy(v: unknown): number | null {
+  const n = Number(v)
+  return v === null || v === undefined || v === '' || !Number.isInteger(n) || n <= 0 ? null : n
 }
 
 /** The event page's photos: uploaded images only, each with an optional caption. */
@@ -536,6 +550,14 @@ export class Conflict extends Error {
  */
 async function saveEvent(b: Body, me: Admin) {
   const mine = parseEvent(b)
+  // A new event is booked by whoever adds it, unless the form picked someone.
+  if (!b.id && b.bookedBy === undefined) mine.booked_by = me.id
+  if (mine.booked_by !== null) {
+    const [who] = await query(`select 1 from admins where id = $1`, [mine.booked_by])
+    if (!who) throw new BadRequest('Pick who booked it again: that person isn’t on the team any more')
+  }
+  // The order of the holds on this event's date, first call first; 'this' is this event.
+  const holdOrder = Array.isArray(b.holdOrder) ? b.holdOrder.map(str).slice(0, 50) : undefined
   if (b.id) {
     for (let attempt = 0; attempt < 3; attempt++) {
       const [row] = await query(`select *, updated_at::text as version from events where id = $1`, [str(b.id)])
@@ -583,12 +605,21 @@ async function saveEvent(b: Body, me: Admin) {
       const rows = await query(
         `update events set title=$3, date=$4, time=$5, venue=$6, summary=$7, details=$8, price=$9,
            ticket_url=$10, flyer=$11, ticket_price_cents=$12, capacity=$13, category=$14, kind=$15, subtitle=$16,
-           cta=$17, start_time=$18, end_time=$19, display=$20, artists=$21, gallery=$22, admission=$23, all_day=$24, sample=false, updated_at=now(), updated_by=$25
+           cta=$17, start_time=$18, end_time=$19, display=$20, artists=$21, gallery=$22, admission=$23, all_day=$24, hold=$25,
+           booked_by=$26, sample=false, updated_at=now(), updated_by=$27
          where id=$1 and updated_at::text=$2 returning *`,
         [str(b.id), row.version, ...toParams(merged), me.name],
       )
       // Saved by someone else between the read and the write: merge again.
       if (rows.length) {
+        // Was a hold until this save: its address can still follow its name and date.
+        if (row.hold) rows[0] = await followNameAndDate(rows[0])
+        // A hold moved to another date joins the back of the line there.
+        if (String(row.date) !== String(rows[0].date) && rows[0].hold_rank !== null) {
+          await query(`update events set hold_rank = null where id = $1`, [rows[0].id])
+          rows[0].hold_rank = null
+        }
+        rows[0] = await settleHolds(rows[0], [String(row.date), String(rows[0].date)], holdOrder)
         const saved = await withCalendar(rows[0])
         let later: { calendar: string }[] = []
         if (b.scope === 'later') {
@@ -617,15 +648,104 @@ async function saveEvent(b: Body, me: Admin) {
     const id = await uniqueId('events', slugify(`${mine.title} ${date.slice(5)}`))
     const [row] = await query(
       `insert into events (id, title, date, time, venue, summary, details, price, ticket_url, flyer, ticket_price_cents, capacity,
-         category, kind, subtitle, cta, start_time, end_time, display, artists, gallery, admission, all_day, updated_by,
-         series_id, series_rule)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26) returning *`,
+         category, kind, subtitle, cta, start_time, end_time, display, artists, gallery, admission, all_day, hold, booked_by,
+         updated_by, series_id, series_rule)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28) returning *`,
       [id, ...toParams(values), me.name, seriesId, rule],
     )
-    saved.push(row)
+    // The order picked in the form is for the first date; later dates' new holds go to the back of the line.
+    saved.push(await settleHolds(row, [date], saved.length ? undefined : holdOrder))
   }
   const [first, ...rest] = await inTurn(saved, withCalendar)
   return rest.length ? { ...first, seriesCount: saved.length, calendar: worst([first, ...rest]) } : first
+}
+
+// ── Shows by booker ────────────────────────────────────────────────────
+
+/** Every event with who booked it and what it sold (refunds left out). The page filters by person and dates. */
+async function bookedReport() {
+  const rows = await query(
+    `select e.*,
+       (select coalesce(sum(quantity), 0)::int from orders o where o.event_id = e.id and o.refunded_at is null) as sold,
+       (select coalesce(sum(amount_cents), 0)::int from orders o where o.event_id = e.id and o.refunded_at is null) as revenue
+     from events e where not e.sample order by e.date`,
+  )
+  return rows.map((r) => ({ ...eventFromRow(r), sold: r.sold, revenue: r.revenue }))
+}
+
+// ── Holds: priority on a date ──────────────────────────────────────────
+
+/**
+ * Number the holds on a date 1, 2, 3… (1 = first call). They keep their order
+ * unless `order` (event ids, first call first) says otherwise; any it leaves
+ * out follow, and a new hold joins at the back. A confirmed show loses its
+ * rank, so the holds behind it move up. Returns the rows whose rank changed.
+ */
+async function rankHolds(date: string, order?: string[]) {
+  const cleared = await query(
+    `update events set hold_rank = null where date = $1 and not hold and hold_rank is not null returning *`,
+    [date],
+  )
+  const holds = await query<Record<string, any>>(
+    `select id, hold_rank from events where date = $1 and hold order by hold_rank nulls last, created_at`,
+    [date],
+  )
+  const ids = holds.map((h) => h.id as string)
+  const wanted = order ? [...new Set([...order.filter((id) => ids.includes(id)), ...ids])] : ids
+  const changed: Record<string, any>[] = [...cleared]
+  for (const [i, id] of wanted.entries()) {
+    if (holds.find((h) => h.id === id)!.hold_rank === i + 1) continue
+    const [r] = await query(`update events set hold_rank = $2 where id = $1 returning *`, [id, i + 1])
+    if (r) changed.push(r)
+  }
+  return changed
+}
+
+/**
+ * After a save: re-rank the holds on the dates it touched (where it was, where
+ * it is now), with `order` for its date ('this' meaning the saved event), and
+ * update Google Calendar for any other hold whose place moved. Returns the
+ * saved row with its own rank.
+ */
+async function settleHolds(row: Record<string, any>, dates: string[], order?: string[]) {
+  let fresh = row
+  const mapped = order?.map((id) => (id === 'this' ? row.id : id))
+  for (const date of new Set(dates)) {
+    for (const r of await rankHolds(date, date === row.date ? mapped : undefined)) {
+      if (r.id === row.id) fresh = r
+      else if (hasCalendar()) await pushToCalendar(r)
+    }
+  }
+  return fresh
+}
+
+/** Every table that points at an event by its id. */
+const EVENT_REFS = ['artist_links', 'artist_assets', 'orders', 'ticket_holds', 'analytics'] as const
+
+/**
+ * An event's id is its web address (/events/<id>), made from its name and date
+ * when it's added. A hold isn't on the website yet, so when it's saved its id
+ * catches up with the name and date it has now: a show held as "TBD 03-14"
+ * and confirmed as "Low Tide Choir 03-21" doesn't keep the hold's address.
+ * Its artist links and files move with it, and the old Google Calendar entry
+ * goes (the caller puts up the new one).
+ */
+async function followNameAndDate(row: Record<string, any>): Promise<Record<string, any>> {
+  const base = slugify(`${row.title} ${String(row.date).slice(5)}`) || 'item'
+  if (row.id === base || new RegExp(`^${base}-\\d+$`).test(row.id)) return row
+  const id = await uniqueId('events', base)
+  await transaction([
+    [
+      `insert into events select (jsonb_populate_record(null::events, to_jsonb(e) || jsonb_build_object('id', $2::text))).*
+       from events e where e.id = $1`,
+      [row.id, id],
+    ],
+    ...EVENT_REFS.map((t): [string, unknown[]] => [`update ${t} set event_id = $2 where event_id = $1`, [row.id, id]]),
+    [`delete from events where id = $1`, [row.id]],
+  ])
+  // If this fails, the next sync removes the leftover entry.
+  if (hasCalendar()) await deleteCalendarEvent(row.id)
+  return { ...row, id }
 }
 
 /** One at a time, so a long series doesn't hit Google Calendar's rate limit. */
@@ -654,7 +774,8 @@ async function applyToLater(row: Record<string, any>, changed: EventColumn[], me
      where series_id = $1 and date > $2 returning *`,
     [row.series_id, row.date, ...params, me.name],
   )
-  return inTurn(rows, withCalendar)
+  const settled = cols.includes('hold') ? await inTurn(rows, (r) => settleHolds(r, [String(r.date)])) : rows
+  return inTurn(settled, withCalendar)
 }
 
 // ── Artist links ───────────────────────────────────────────────────────
@@ -767,13 +888,20 @@ const toCalendar = (r: Record<string, any>) => ({
   details: r.details,
   price: r.price,
   ticketUrl: r.ticket_url,
+  hold: r.hold,
+  holdRank: r.hold_rank,
 })
 
 /** Put the event on Google Calendar, or take it off if it isn't marked for the calendar. */
-const pushToCalendar = (row: Record<string, any>) =>
-  showsOn(eventFromRow(row) as VillageEvent, 'calendar')
-    ? upsertCalendarEvent(toCalendar(row))
-    : deleteCalendarEvent(row.id)
+async function pushToCalendar(row: Record<string, any>) {
+  if (!showsOn(eventFromRow(row) as VillageEvent, 'calendar')) return deleteCalendarEvent(row.id)
+  // A hold's entry names who booked it, as bookers write it: "HOLD 1st (DB): …".
+  const [who] =
+    row.hold && row.booked_by
+      ? await query<{ name: string }>(`select name from admins where id = $1`, [row.booked_by])
+      : []
+  return upsertCalendarEvent({ ...toCalendar(row), bookerInitials: who ? initialsOf(who.name) : null })
+}
 
 /** Saved event plus whether Google Calendar took the change ('off' when not set up). */
 async function withCalendar(row: Record<string, any>) {
@@ -781,14 +909,28 @@ async function withCalendar(row: Record<string, any>) {
   return { ...eventFromRow(row), calendar }
 }
 
-/** Re-send every upcoming event (and remove ones not marked for the calendar): first-time setup, or catching up after Google was unreachable. */
+/**
+ * Re-send every upcoming event (and remove ones not marked for the calendar):
+ * first-time setup, or catching up after Google was unreachable. Also removes
+ * upcoming entries this sync made for events that no longer exist (a released
+ * hold, say, if Google missed the delete), so nothing is left behind.
+ */
 export async function syncCalendar() {
   if (!hasCalendar()) throw new BadRequest('Google Calendar isn’t set up yet')
   const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' })
   const rows = await query(`select * from events where date >= $1 order by date`, [today])
   let synced = 0
   for (const r of rows) if (await pushToCalendar(r)) synced++
-  return { synced, total: rows.length }
+  let removed = 0
+  // Only the live site's database knows every event on the calendar. A preview
+  // deploy can run on a copy (a Neon branch) that lacks newer events, and must
+  // never sweep the shared calendar.
+  const entries = process.env.VERCEL_ENV === 'preview' ? null : await listCalendarEntryIds(today)
+  if (entries) {
+    const known = new Set((await query<{ id: string }>(`select id from events`)).map((r) => calendarEventId(r.id)))
+    for (const id of entries) if (!known.has(id) && (await deleteCalendarEvent(id, true))) removed++
+  }
+  return { synced, total: rows.length, removed }
 }
 
 // ── Shops ──────────────────────────────────────────────────────────────
@@ -1107,6 +1249,8 @@ export default async function handler(req: VercelReq, res: VercelRes) {
                left join events e on e.id = o.event_id order by e.date desc nulls last, o.created_at`,
             ),
           )
+        case 'booked-report':
+          return ok(await bookedReport())
         case 'artist-links':
           return ok(await artistLinks())
         case 'artists':
@@ -1158,12 +1302,19 @@ export default async function handler(req: VercelReq, res: VercelRes) {
           const [row] = await query(`select series_id, date from events where id = $1`, [str(b.id)])
           const gone =
             b.scope === 'later' && row?.series_id
-              ? await query<{ id: string }>(`delete from events where series_id = $1 and date >= $2 returning id`, [
-                  row.series_id,
-                  row.date,
-                ])
-              : await query<{ id: string }>(`delete from events where id = $1 returning id`, [str(b.id)])
+              ? await query<{ id: string; date: string; hold: boolean }>(
+                  `delete from events where series_id = $1 and date >= $2 returning id, date, hold`,
+                  [row.series_id, row.date],
+                )
+              : await query<{ id: string; date: string; hold: boolean }>(
+                  `delete from events where id = $1 returning id, date, hold`,
+                  [str(b.id)],
+                )
           const results = hasCalendar() ? await inTurn(gone, (g) => deleteCalendarEvent(g.id)) : null
+          // A released hold: the ones behind it on that date move up.
+          for (const date of new Set(gone.filter((g) => g.hold).map((g) => g.date))) {
+            for (const r of await rankHolds(date)) if (hasCalendar()) await pushToCalendar(r)
+          }
           const calendar = !results ? 'off' : results.every(Boolean) ? 'synced' : 'failed'
           return ok({ ok: true, calendar, deleted: gone.length })
         }
