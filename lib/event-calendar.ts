@@ -25,6 +25,12 @@ export interface CalendarSource {
   details?: string | null
   price?: string | null
   ticketUrl?: string | null
+  /** A held date: no public page yet. */
+  hold?: boolean | null
+  /** A hold's place in line on its date (1 = first call). */
+  holdRank?: number | null
+  /** Initials of who booked it, e.g. "DB". */
+  bookerInitials?: string | null
 }
 
 export const addDays = (date: string, n: number) => {
@@ -57,13 +63,13 @@ export const eventPageUrl = (siteUrl: string, id: string) => `${siteUrl}/events/
 
 export const calendarLocation = (e: Pick<CalendarSource, 'venue'>) => `${e.venue ?? 'Music Hall'}, ${fullAddress}`
 
-export function calendarDescription(e: CalendarSource, page: string) {
+export function calendarDescription(e: CalendarSource, page: string | null) {
   return [
     [e.kind, e.subtitle].filter(Boolean).join(' · '),
     e.details ?? e.summary,
     e.price ? `Price: ${e.price}` : '',
     e.ticketUrl ? `Tickets: ${e.ticketUrl}` : '',
-    `Event page: ${page}`,
+    page ? `Event page: ${page}` : '',
   ]
     .filter(Boolean)
     .join('\n\n')
