@@ -19,6 +19,7 @@ export const dateParts = (iso: string) => ({
 })
 export const monthLabel = (iso: string) => fmt(iso, { month: 'long', year: 'numeric' })
 export const longDate = (iso: string) => fmt(iso, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })
+export const shortDate = (iso: string) => fmt(iso, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })
 
 export const categoryOf = (e: VillageEvent): EventCategory => e.category ?? 'music'
 
