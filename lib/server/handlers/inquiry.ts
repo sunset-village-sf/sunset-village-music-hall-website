@@ -10,6 +10,10 @@ import { sendEmail, hasEmail, inquiryTo, fromMailbox, SITE_URL } from '../email'
 import { alertRecipients } from '../alerts'
 import { str, isEmail, type VercelReq, type VercelRes } from '../http'
 import { spamCheck } from '../spam'
+import { shortDate } from '@/lib/events'
+
+/** "Tue, Mar 2, 2027" for a picked date; anything else as typed. */
+const readable = (d: string) => (/^\d{4}-\d{2}-\d{2}$/.test(d) ? shortDate(d) : d)
 
 export default async function handler(req: VercelReq, res: VercelRes) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
@@ -70,8 +74,8 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       ...(leasing
         ? []
         : [
-            `Preferred date: ${date || '(none)'}`,
-            `Backup date: ${backupDate || '(none)'}`,
+            `Preferred date: ${date ? readable(date) : '(none)'}`,
+            `Backup date: ${backupDate ? readable(backupDate) : '(none)'}`,
             `Expected guests: ${headcount || '(none)'}`,
             `Needs: ${needs || '(none)'}`,
           ]),
